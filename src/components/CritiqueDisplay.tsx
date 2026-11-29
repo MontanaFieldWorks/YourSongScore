@@ -1886,6 +1886,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     wsCalibration.columns = [ ["Metric","path",55],["Call","call",10],["Original tier","originalTier",24],["Mapped score","mappedScore",16],["Pre-cap score","preCapScore",16],["Final score","finalScore",16],["Applicable","applicable",14],["Adjustments / reason","changes",72],["Original commentary","originalCommentary",90],["Final commentary","finalCommentary",90] ].map(([header,key,width])=>({header:String(header),key:String(key),width:Number(width)}));
     wsCalibration.getRow(1).font={bold:true};
     const calibrationRows=getCalibrationAuditRows(critique);
+    for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
     if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
     const wsEchoNest = workbook.addWorksheet("Echo Nest Scorecard", { views: [{ showGridLines: false }] });
@@ -1919,6 +1920,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     betaHeader.alignment={vertical:"middle"};
     let lastBetaSection="";
     for(const entry of getAuralisBetaAuditReportRows(critique)){
+      if (/^Stage 3F-[156] /.test(entry.section) && entry.value === "NOT_CAPTURED") continue;
       const row=wsAuralisBeta.addRow(entry);
       row.alignment={vertical:"top",wrapText:true};
       row.height=31;
@@ -1929,7 +1931,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       }else{
         row.font={name:"Aptos",size:10,color:{argb:"FF334155"}};
       }
-      if(typeof entry.value==="number")row.getCell(3).numFmt="0.######";
+      if(typeof entry.value==="number")row.getCell(3).numFmt=entry.field.includes("%") ? "0.00" : "0.0#";
     }
     // This sheet does not participate in report scoring or in any analysis.
 
@@ -1979,7 +1981,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       }
       wsSourceDiagnostics.addRow({
         section: "Auralis Stage 3D-1", field: "Scoring adapter",
-        value: "DISABLED_PENDING_STAGE_3D_2 — zero adjustments; Gemini, weights and existing guardrails unchanged",
+        value: "Historical Stage 3D-1 adapter disabled; this does not describe current hybrid guardrail impact.",
       });
     }
     // Public workbook contains only verified identity STATUS and dimensions,
@@ -2331,26 +2333,22 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       {
         id: "flow",
         name: "Arrangement Flow",
-        score: critique?.arrangement?.flowScore ?? 75,
+        score: critique?.arrangement?.flowScore ?? null,
         feedback: critique?.arrangement?.transitionsAndArc ?? "Arrangement transitions and dynamic arc data unavailable.",
         subParams: []
       },
       {
         id: "dynamicmod",
         name: "Dynamic Modulation",
-        score: dynamicModulationQualityScore ?? 75,
-        feedback: liveMetrics?.calculatedDynamicRangeDb != null
-          ? `${liveMetrics.calculatedDynamicRangeDb} dB legacy sustained contrast between the track's quiet and loud sections (85th pct: ${liveMetrics?.calculatedDynamicHighPercentileDb ?? "--"} dB, 15th pct: ${liveMetrics?.calculatedDynamicLowPercentileDb ?? "--"} dB).`
-          : "Legacy sustained contrast unavailable for this track.",
+        score: dynamicModulationQualityScore,
+        feedback: [critique?.subMetricsCall2?.acousticTension?.dynamicModulation?.commentary ?? "Saved assessment unavailable.", formatAuralisDynamicsFindings(critique)].join(" "),
         subParams: []
       },
       {
         id: "climax",
         name: "Climax Trajectory",
-        score: climaxTrajectoryQualityScore ?? 75,
-        feedback: liveMetrics?.calculatedClimaxPositionRatio != null
-          ? `Peak energy lands at ${Math.round(liveMetrics.calculatedClimaxPositionRatio * 100)}% through the track, with a ${liveMetrics?.calculatedClimaxBuildDb ?? "--"} dB build from the opening baseline.`
-          : "Real climax trajectory data unavailable for this track.",
+        score: climaxTrajectoryQualityScore,
+        feedback: [critique?.subMetricsCall2?.acousticTension?.climaxTrajectory?.commentary ?? "Saved assessment unavailable.", formatAuralisDynamicsFindings(critique)].join(" "),
         subParams: []
       }
     ];
@@ -2388,30 +2386,30 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
         addAggRow(colors, group.agg, aggScoreMap[group.agg] ?? null, aggNoteMap[group.agg] ?? "");
         lastAgg = group.agg;
       }
-      const coreExportScore = m.applicable === false ? "N/A" : m.score;
+      const coreExportScore = m.applicable === false ? "N/A" : m.score ?? "Unavailable";
       addCoreRow(colors, m.name, coreExportScore, (m.feedback || "").replace(/\n/g, " ").replace(/(\d+\s*)?[+-]\s*\d+\s*points?:\s*/gi, ""));
       (m.subParams || []).forEach((param: any, idx: number) => {
         const realSub = getRealSubMetric(critique, m.id, idx);
         const diagnosticMud = m.id === "mix" && idx === 0 && isMudDiagnosticCritique(critique);
-        const subScore = realSub ? realSub.score : getSubScore(m.score, idx, m.subParams.length, m.id);
+        const subScore = realSub?.score ?? "Unavailable";
         const fallbackWarning = realSub ? "" : getFallbackWarning(critique, m.id);
         const subText = diagnosticMud
           ? getMudPreventionPublicCommentary(critique)
-          : (fallbackWarning) + (realSub ? realSub.commentary : getSubScoreExplanationText(param.name, subScore));
+          : (fallbackWarning) + (realSub?.commentary ?? "Saved sub-metric assessment unavailable.");
         // A parent-level N/A must propagate to every child. Some model responses correctly
         // mark the parent metric not applicable while child placeholders still carry score 0
         // without their own applicable flag. Checking only the child would export that 0 as a
         // real failure. Either parent or child N/A therefore exports as N/A.
         const exportScore = diagnosticMud ? "DIAGNOSTIC ONLY" :
           m.applicable === false || realSub?.applicable === false ? "N/A" : subScore;
-        addSubRow(param.name, exportScore, (subText || "").replace(/\n/g, " ").replace(/(\d+\s*)?[+-]\s*\d+\s*points?:\s*/gi, ""));
+        addSubRow(param.name + (m.id === "dna-tension" ? (idx===0 ? " — same judgment as Dynamic Modulation" : " — same judgment as Climax Trajectory") : ""), exportScore, (subText || "").replace(/\n/g, " ").replace(/(\d+\s*)?[+-]\s*\d+\s*points?:\s*/gi, ""));
       });
     });
 
     // Sections not part of the core scored critique - informational status only
     addAggRow(CATS["STREAMING READINESS"], "STREAMING ALIGNMENT", null, "INFO ONLY - Echo Nest-style data (Danceability, Energy, Acousticness, Valence, Speechiness, Liveness). Most fields are now genuinely live (real audio measurements or real Gemini judgment); this section intentionally carries no separate numeric score, since its former duplicate score was retired.", true);
     addAggRow(CATS["STREAMING READINESS"], "ALGO SANDBOX", null, "INFO ONLY - Interactive tools (Cosine Similarity Mapping, Circumplex Mood Plotter, Sequential Variance Lab). Now seeded with real per-song data; target playlist coordinates remain illustrative estimates, not precise real values.", true);
-    addAggRow(CATS["SONIC SOUNDPRINT"], "ENGINEERING STUDIO", null, "INFO ONLY - Full diagnostic toolkit (Harmonic Resolution, Signal & Levels, Dynamics Profile, Visualizations, Genre Compliance, Noise & Artifacts, Arrangement Patterns, Stereo Azimuth). Fully audited and genre-aware throughout; true independent 6-band FFT measurement remains a planned future upgrade.", true);
+    addAggRow(CATS["SONIC SOUNDPRINT"], "ENGINEERING STUDIO", null, "INFO ONLY - Full diagnostic toolkit (Harmonic Resolution, Signal & Levels, Dynamics Profile, Visualizations, Genre Compliance, Noise & Artifacts, Arrangement Patterns, Stereo Azimuth). Includes the saved Auralis measured spectrum when available; other diagnostic views may use labeled legacy estimates.", true);
 
     // === ECHO NEST SCORECARD TAB ===
     wsEchoNest.getColumn(1).width = 4;
