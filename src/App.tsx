@@ -14,7 +14,7 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 // Recording-specific scoring authorization has been retired from production.
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
-import { captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps } from "./lib/scoringCalibration";
+import { captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -872,6 +872,7 @@ export default function App() {
       captureA2AfterClient(critique, { midrangeCap, spaceDensityCeiling: null });
       captureA2SpectralAfterFinish(critique, null);
       captureCalibrationStage(critique,"BROWSER_FINAL","Browser score aggregation and technical finish modifier");
+    summarizeCalibrationParents(critique);
       return critique;
     }
 
@@ -913,6 +914,7 @@ export default function App() {
     captureA2AfterClient(critique, { midrangeCap, spaceDensityCeiling });
     captureA2SpectralAfterFinish(critique, ceiling);
     captureCalibrationStage(critique,"BROWSER_FINAL","Browser score aggregation and technical finish modifier");
+    summarizeCalibrationParents(critique);
     return critique;
   };
 

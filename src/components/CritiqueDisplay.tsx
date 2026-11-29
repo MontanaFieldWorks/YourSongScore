@@ -5,7 +5,7 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
-import { getCalibrationAuditRows } from "../lib/scoringCalibration";
+import { getCalibrationAuditRows, getCalibrationDistribution } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
@@ -1675,7 +1675,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric is not included in the Total Score as it has no effect on how streaming algorithms view a song",
       description: "Designed for masterpieces that transcend pop constraints. While standard radio formula rewards immediate 0:30 hooks, epics are built on atmospheric tension, complex harmony, and palette synergy. Focus on these parameters if you are writing timeless art outside the commercial box.",
-      feedback: critique?.subMetricsCall2?.artisticAnalysis?.feedback ?? "Excellent artistic alignment. The track showcases outstanding atmospheric integrity and rich metaphorical choices that transcend formulaic boundaries."
+      feedback: (critique as any)?.calibrationParentSummaries?.["subMetricsCall2.artisticAnalysis"] ?? critique?.subMetricsCall2?.artisticAnalysis?.feedback ?? "Saved artistic assessment unavailable."
     },
     {
       id: "production",
@@ -1714,7 +1714,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This is an audio-based estimate of musical engagement, not observed skip behavior or a prediction of platform placement. Engagement Power contributes 80% to the Commercial Impact weighted base (Production Index contributes 20%); independently verified finish problems may then cap that result.",
       description: "Evaluates whether your track holds a listener's attention long enough to survive the algorithm's early-skip window, and whether its dynamic arc gives listeners a reason to keep listening.",
-      feedback: getFinishAwareEngagementFeedback(critique)
+      feedback: (critique as any)?.calibrationParentSummaries?.["scores.commercialReadiness"] ?? getFinishAwareEngagementFeedback(critique)
     },
     {
       id: "mix",
@@ -1734,7 +1734,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric secures clear frequency separations so that your low and high ends decode without clipping.",
       description: "Audits decibel levels, EQ notches, sibilance de-essing, low frequency separation, and relative placement in the stereo panning field.",
-      feedback: `${critique?.mixQuality?.stereoField ?? "Stereo listening commentary unavailable."} Low frequencies: ${critique?.mixQuality?.frequencyBalance?.lowEnd ?? "Low-frequency listening commentary unavailable."}. Midrange: ${critique?.mixQuality?.frequencyBalance?.midrange ?? "Midrange listening commentary unavailable."}. High-end sibilance: ${critique?.mixQuality?.frequencyBalance?.highEnd ?? "High-frequency listening commentary unavailable."}. Frequency issues: ${critique?.mixQuality?.dominanceIssues ?? "Frequency-issue listening commentary unavailable."} ${(critique as any)?.auralisExecution?.status === "AVAILABLE" ? "Auralis measurement evidence available. " : "Auralis measurement evidence unavailable. "} ${formatAuralisObjectiveEngineeringFindings(critique)}`
+      feedback: (critique as any)?.calibrationParentSummaries?.["mixQuality.score"] ? `${(critique as any).calibrationParentSummaries["mixQuality.score"]} ${formatAuralisObjectiveEngineeringFindings(critique)}` : `${critique?.mixQuality?.stereoField ?? "Stereo listening commentary unavailable."} Low frequencies: ${critique?.mixQuality?.frequencyBalance?.lowEnd ?? "Low-frequency listening commentary unavailable."}. Midrange: ${critique?.mixQuality?.frequencyBalance?.midrange ?? "Midrange listening commentary unavailable."}. High-end sibilance: ${critique?.mixQuality?.frequencyBalance?.highEnd ?? "High-frequency listening commentary unavailable."}. Frequency issues: ${critique?.mixQuality?.dominanceIssues ?? "Frequency-issue listening commentary unavailable."} ${(critique as any)?.auralisExecution?.status === "AVAILABLE" ? "Auralis measurement evidence available. " : "Auralis measurement evidence unavailable. "} ${formatAuralisObjectiveEngineeringFindings(critique)}`
     },
     {
       id: "vocals",
@@ -1755,7 +1755,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric assesses vocal pressure alignment and backing presence to secure front-of-house presence.",
       description: "Detailed performance index evaluating whether vocal takes are crisp, present, emotionally intimate, and mixed with correct pocket gain.",
-      feedback: critique?.performance?.vocalsCritique ?? "Lead tracks are balanced and fit the target layout."
+      feedback: (critique as any)?.calibrationParentSummaries?.["performance.vocalScore"] ?? critique?.performance?.vocalsCritique ?? "Saved vocal assessment unavailable."
     },
     {
       id: "instrumental",
@@ -1774,7 +1774,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric audits backing timing grids, transient levels, and tonal warmth to optimize playback punchiness.",
       description: "Evaluates the execution of backing instruments. Checks details like transient impacts, drum pacing correctness, overall tonal warmth, and timeline alignment.",
-      feedback: critique?.performance?.instrumentationCritique ?? "Grooves and backing patterns are aligned tightly on the track grid."
+      feedback: (critique as any)?.calibrationParentSummaries?.["performance.instrumentalScore"] ?? critique?.performance?.instrumentationCritique ?? "Saved instrumental assessment unavailable."
     },
     {
       id: "dna-melodic",
@@ -1791,7 +1791,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "Your hooks have high commercial memory; the pre-chorus/chorus resolution is instantly memorable.",
       description: "Examines the musical genetics that make a song catch fire. Highly memorable hooks have specific interval transitions (like major 6ths or root resolves) that trigger psychological expectation.",
-      feedback: critique?.subMetricsCall2?.melodicHooks?.feedback ?? "Outstanding hook potential. The core vocal lines in the chorus present an active, instantly hummable waveform that sticks in memory."
+      feedback: (critique as any)?.calibrationParentSummaries?.["subMetricsCall2.melodicHooks"] ?? critique?.subMetricsCall2?.melodicHooks?.feedback ?? "Saved melodic assessment unavailable."
     },
     {
       id: "dna-tension",
@@ -1808,7 +1808,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "The track demonstrates strong somatic control, pulling viewers along an elegant storytelling trajectory.",
       description: "Evaluates structural dynamics. Ensures high levels of tension building, filtering out listening fatigue by using well-placed volume and spectral variations.",
-      feedback: `${critique?.subMetricsCall2?.acousticTension?.feedback ?? "No saved artistic acoustic-tension assessment."} ${formatAuralisDynamicsFindings(critique)}`
+      feedback: `${(critique as any)?.calibrationParentSummaries?.["subMetricsCall2.acousticTension"] ?? critique?.subMetricsCall2?.acousticTension?.feedback ?? "No saved artistic acoustic-tension assessment."} ${formatAuralisDynamicsFindings(critique)}`
     },
     {
       id: "dna-density",
@@ -1826,7 +1826,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "The phrasing density lets the main hook breathe, aligning masterfully with commercial pop benchmarks.",
       description: "Analyzes the poetic rhythm in singing. Tight vocal pocketing ensures the listener understands the message effortlessly without getting distracted by clumsy syllables.",
-      feedback: critique?.subMetricsCall2?.songwritingDensity?.feedback ?? "Syllables are pocketed beautifully. The line phrasing allows the instruments to breathe while retaining a fast, modern commercial bounce."
+      feedback: (critique as any)?.calibrationParentSummaries?.["subMetricsCall2.songwritingDensity"] ?? critique?.subMetricsCall2?.songwritingDensity?.feedback ?? "Saved songwriting assessment unavailable."
     }
   ];
 
@@ -1889,6 +1889,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
     if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
+    for(const [score,count] of Object.entries(getCalibrationDistribution(critique))) wsCalibration.addRow({path:"Unique tiered judgment distribution: "+score,changes:String(count)});
     const agreement=critique.calibrationAudit?.agreement;
     if(agreement){
       for(const item of agreement.sources)wsCalibration.addRow({path:"Source agreement: "+item.name,changes:item.status+"; clear calls "+item.calls.join(", ")});
@@ -2339,7 +2340,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
         id: "flow",
         name: "Arrangement Flow",
         score: critique?.arrangement?.flowScore ?? null,
-        feedback: critique?.arrangement?.transitionsAndArc ?? "Arrangement transitions and dynamic arc data unavailable.",
+        feedback: (critique as any)?.calibrationParentSummaries?.["arrangement.flowScore"] ?? critique?.arrangement?.transitionsAndArc ?? "Arrangement transitions and dynamic arc data unavailable.",
         subParams: []
       },
       {

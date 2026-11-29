@@ -9,7 +9,7 @@ import { GoogleGenAI as A2PilotGoogleGenAI } from "@google/genai-a2-pilot";
 import dotenv from "dotenv";
 import { GENRE_MAP } from "./src/data/musicData";
 import { parseAuralisNarrativePacket, formatAuralisNarrativeContext, selectAuralisHybridInputs, computeMixBalanceScore, markMudPreventionDiagnosticOnly, MUD_DIAGNOSTIC_SCORING_VERSION } from "./src/lib/mudPreventionDiagnostic";
-import { initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext } from "./src/lib/scoringCalibration";
+import { initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents } from "./src/lib/scoringCalibration";
 import { captureA2ServerProductionInputs, captureA2ServerMixInputs, captureA2ServerSpectralScore } from "./src/lib/a2ScoringProvenance";
 import { withholdA2RawEvidence, getRestrictedA2RawEvidence } from "./src/lib/a2InternalEvidence";
 import { describeLowEndGateFactors, captureA2OriginalAssertionSnapshot } from "./src/lib/sourceVerificationDiagnostics";
@@ -1600,13 +1600,13 @@ function reconcileParentScores(parsedCritique: any): void {
     if (c1Ready.aestheticDesign && typeof c1Ready.aestheticDesign.score === "number" && c1Ready.aestheticDesign.score > finishCeiling) {
       c1Ready.aestheticDesign.score = finishCeiling;
       recordCalibrationCap(parsedCritique,"subMetricsCall1.aestheticDesign","SERVER_FINISH","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",finishCeiling);
-      c1Ready.aestheticDesign.commentary =
+      c1Ready.aestheticDesign.commentary = (c1Ready.aestheticDesign.commentary ?? "") + "\n" +
         `The creative direction may still be coherent, but the delivered audio shows a multi-signal production-finish outlier pattern that materially limits how fully that design is realized in the master. ${finishEvidence.summary}`;
     }
     if (c1Ready.spaceAndDensity && typeof c1Ready.spaceAndDensity.score === "number" && c1Ready.spaceAndDensity.score > spaceDensityCeiling) {
       c1Ready.spaceAndDensity.score = spaceDensityCeiling;
       recordCalibrationCap(parsedCritique,"subMetricsCall1.spaceAndDensity","SERVER_FINISH","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",spaceDensityCeiling);
-      c1Ready.spaceAndDensity.commentary =
+      c1Ready.spaceAndDensity.commentary = (c1Ready.spaceAndDensity.commentary ?? "") + "\n" +
         `The arrangement may retain usable separation, but the delivered spectrum is too uneven to support a 90+ space-and-density result. Extreme finish outliers indicate that apparent openness is not translating as balanced, reference-level spectral occupancy. ${finishEvidence.summary}`;
       const trace = c1Ready.a2ScoringProvenance?.spaceAndDensity;
       if (trace) {
@@ -1617,13 +1617,13 @@ function reconcileParentScores(parsedCritique: any): void {
     if (c1Ready.paletteCohesion && typeof c1Ready.paletteCohesion.score === "number" && c1Ready.paletteCohesion.score > paletteCohesionCeiling) {
       c1Ready.paletteCohesion.score = paletteCohesionCeiling;
       recordCalibrationCap(parsedCritique,"subMetricsCall1.paletteCohesion","SERVER_FINISH","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",paletteCohesionCeiling);
-      c1Ready.paletteCohesion.commentary =
+      c1Ready.paletteCohesion.commentary = (c1Ready.paletteCohesion.commentary ?? "") + "\n" +
         `A consistent timbral character can still be present, but consistency alone is not proof of exceptional palette craft. The severe production-finish outlier pattern prevents a top-band cohesion score for the delivered master. ${finishEvidence.summary}`;
     }
     if (c1Ready.spectralMatch && typeof c1Ready.spectralMatch.score === "number" && c1Ready.spectralMatch.score > finishCeiling) {
       c1Ready.spectralMatch.score = finishCeiling;
       recordCalibrationCap(parsedCritique,"subMetricsCall1.spectralMatch","SERVER_FINISH","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",finishCeiling);
-      c1Ready.spectralMatch.commentary =
+      c1Ready.spectralMatch.commentary = (c1Ready.spectralMatch.commentary ?? "") + "\n" +
         `The spectrum contains multiple independent extreme outliers relative to the calibrated commercial-master corridor, so a top-tier spectral-match score is not supported. ${finishEvidence.summary}`;
     }
   }
@@ -1833,7 +1833,7 @@ function reconcileParentScores(parsedCritique: any): void {
       parsedCritique.mixQuality.score =
         finishCeiling !== null ? Math.min(mixBalance, finishCeiling) : mixBalance;
       if (finishCeiling !== null) {
-        parsedCritique.mixQuality.dominanceIssues =
+        parsedCritique.mixQuality.dominanceIssues = (parsedCritique.mixQuality.dominanceIssues ?? "") + "\n" +
           `Objective production-finish cross-check limits the final Mix Balance rating despite otherwise usable local balance judgments. ${finishEvidence.summary}`;
       }
     }
@@ -2635,6 +2635,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
     enforceClassicalInstrumentalSourceNeutrality(parsedCritique);
     enforceBlindReportIntegrity(parsedCritique, metaTitle);
     captureCalibrationStage(parsedCritique,"SERVER_FINAL","Source and blind-report integrity");
+    summarizeCalibrationParents(parsedCritique);
 
     // Withhold unfiltered Gemini text in a process-local, authenticated vault.
     // Ordinary API responses and Excel reports never contain raw A2 commentary.
@@ -2919,6 +2920,7 @@ app.post("/api/critique-url", async (req, res) => {
     enforceClassicalInstrumentalSourceNeutrality(parsedCritique);
     enforceBlindReportIntegrity(parsedCritique, metaTitle);
     captureCalibrationStage(parsedCritique,"SERVER_FINAL","Source and blind-report integrity");
+    summarizeCalibrationParents(parsedCritique);
 
     // Withhold unfiltered Gemini text in a process-local, authenticated vault.
     // Ordinary API responses and Excel reports never contain raw A2 commentary.
@@ -3105,6 +3107,8 @@ app.post("/api/critique-spotify", async (req, res) => {
     reconcileParentScores(critique);
     enforceClassicalInstrumentalSourceNeutrality(critique);
     enforceBlindReportIntegrity(critique, trackName);
+    captureCalibrationStage(critique,"SERVER_FINAL","Parent aggregation, applicability and blind-report integrity");
+    summarizeCalibrationParents(critique);
 
     withholdA2RawEvidence(critique);
     res.json({

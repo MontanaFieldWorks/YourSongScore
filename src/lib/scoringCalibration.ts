@@ -70,8 +70,10 @@ export function getCalibrationAuditRows(c: any) {
   return Object.values(audit.metrics).map(row => {
     const v = snapshot(c,row.path);
     const first = row.stages[0];
+    const firstCeiling=row.stages.find(s=>s.reason.includes("ceiling="));
+    const preCap=firstCeiling ? (row.stages[row.stages.indexOf(firstCeiling)-1]?.score ?? row.mappedScore) : row.mappedScore;
     return {path:row.path,call:row.call,originalTier:row.originalTier ?? "NOT_CAPTURED",mappedScore:row.mappedScore ?? "N/A",
-      preCapScore:row.mappedScore ?? "N/A",finalScore:v?.score ?? "N/A",applicable:v?.applicable ?? false,
+      preCapScore:preCap ?? "N/A",finalScore:v?.score ?? "N/A",applicable:v?.applicable ?? false,
       changes:row.stages.map(s=>s.stage+": "+(s.score??"N/A")+" ("+s.reason+")").join("\n") || "NONE",
       originalCommentary:row.originalCommentary,finalCommentary:v?.commentary ?? "",
       firstChange:first?.stage ?? "NONE"};
@@ -147,7 +149,7 @@ export function applyCalibrationEvidence(c:any,eligible:(e:Evidence)=>boolean=()
     if(result.score!==null&&result.score!==metric.score){
       metric.score=result.score;
       metric.commentary=(metric.commentary??"")+" Evidence review: "+result.reasons.join("; ")+".";
-      recordCalibrationCap(c,row.path,"SERVER_EVIDENCE",result.reasons.join("; "),result.score);
+      row.stages.push({stage:"SERVER_EVIDENCE",score:result.score,applicable:metric.applicable!==false,reason:result.reasons.join("; ")});
     }else if(result.reasons.length){
       row.stages.push({stage:"SERVER_EVIDENCE",score:result.score,applicable:metric.applicable!==false,reason:result.reasons.join("; ")});
     }
@@ -197,4 +199,43 @@ export function applyCalibrationReconciledEvidence(c:any) {
     const contested=[...(Array.isArray(metric.strengths)?metric.strengths:[]),...(Array.isArray(metric.weaknesses)?metric.weaknesses:[])].filter(e=>validEvidence(e,false)&&!eligible(e));
     if(contested.length)metric.commentary=(metric.commentary??"")+" Source/lyric evidence not corroborated across passes; related claims remain uncertain.";
   }
+}
+
+// Use accepted evidence and final child assessments, not the main pass's discarded parent judgment.
+const summaryGroups: Record<string,string[]> = {
+ "scores.overallProduction":["1.aestheticDesign","1.spaceAndDensity","1.paletteCohesion"],
+ "scores.commercialReadiness":["3.compositionFlowSubs.hookPlacement","1.dynamicVariety","1.spectralMatch","3.compositionFlowSubs.sectionalContrast"],
+ "mixQuality.score":["1.midrangeSpacing","1.lowEndDivision","1.sibilanceShaving","1.stereoWidth"],
+ "performance.vocalScore":["3.vocalTrackingSubs.pitchAccuracy","3.vocalTrackingSubs.dynamicDelivery","3.vocalTrackingSubs.vocalLayerFit"],
+ "performance.instrumentalScore":["3.instrumentalStagingSubs.timelineGridCohesion","3.instrumentalStagingSubs.transientPunch","3.instrumentalStagingSubs.melodicStaging","3.instrumentalStagingSubs.instrumentalWarmth"],
+ "arrangement.flowScore":["3.compositionFlowSubs.structuralBuild","3.compositionFlowSubs.melodicTension","3.compositionFlowSubs.hookPlacement","3.compositionFlowSubs.sectionalContrast"],
+ "lyricalImpact.score":["3.lyricalImpactSubs.meaningClarity","3.lyricalImpactSubs.clicheAvoidance"],
+ "musicTheory.score":["3.musicTheorySubs.chordDynamics","3.musicTheorySubs.harmonicVariety","3.musicTheorySubs.formAndStructure"],
+ "subMetricsCall2.artisticAnalysis":["2.artisticAnalysis.artisticAlignment","2.artisticAnalysis.harmonicIntrigue","2.artisticAnalysis.atmosphericDepth","2.artisticAnalysis.paletteSynergy"],
+ "subMetricsCall2.melodicHooks":["2.melodicHooks.intervalMemory","2.melodicHooks.syllabicPlacement"],
+ "subMetricsCall2.acousticTension":["2.acousticTension.dynamicModulation","2.acousticTension.climaxTrajectory"],
+ "subMetricsCall2.songwritingDensity":["2.songwritingDensity.vocalPocketing","2.songwritingDensity.poeticBrevity"]
+};
+const metricPath = (key:string) => "subMetricsCall"+key;
+const displayName=(path:string)=>path.split(".").pop()!.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./,v=>v.toUpperCase());
+export function summarizeCalibrationParents(c:any) {
+ if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
+ c.calibrationParentSummaries={};
+ for(const [parent,keys] of Object.entries(summaryGroups)){
+   const children=keys.map(k=>({key:k,metric:at(c,metricPath(k))})).filter(v=>v.metric?.applicable!==false&&numeric(v.metric?.score)!==null);
+   if(!children.length){c.calibrationParentSummaries[parent]="No applicable saved child assessments.";continue;}
+   const fragments=children.map(({key,metric})=>{
+     const strength=metric.acceptedStrengths?.[0], weakness=metric.acceptedWeaknesses?.[0];
+     const observed=[strength?"Strength ("+strength.location+"): "+strength.observation:null,weakness?"Weakness ("+weakness.location+"): "+weakness.observation:null].filter(Boolean);
+     const audit=c.calibrationAudit.metrics[metricPath(key)] as MetricAudit|undefined;
+     const changed=audit?.stages.some(v=>v.score!==audit.mappedScore);
+     return displayName(key)+": "+(observed.length?observed.join("; "):"No corroborated specific finding retained")+(changed?"; scoring adjustment recorded in provenance":"")+".";
+   });
+   c.calibrationParentSummaries[parent]=fragments.join(" ");
+ }
+}
+export function getCalibrationDistribution(c:any) {
+ return getCalibrationAuditRows(c).filter(row=>row.originalTier!=="NOT_CAPTURED"&&row.applicable&&typeof row.finalScore==="number"&&!row.path.endsWith(".mudPrevention")).reduce((out,row)=>{
+   const score=String(row.finalScore);out[score]=(out[score]??0)+1;return out;
+ },{} as Record<string,number>);
 }
