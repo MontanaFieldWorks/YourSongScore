@@ -106,7 +106,8 @@ export function compactCalibrationEvidencePrompt(schema:any):string {
 type CalibrationFailureKind="SCHEMA_COMPLEXITY"|"INVALID_REQUEST"|"INVALID_RESPONSE"|"TRUNCATED_RESPONSE"|"TRANSIENT_PROVIDER"|"PROVIDER_REJECTED"|"UNKNOWN";
 export type CalibrationCallFailure={kind:CalibrationFailureKind;status:number|null};
 class CalibrationTransportError extends Error {
-  constructor(public kind:"INVALID_RESPONSE"|"TRUNCATED_RESPONSE"){super("Normal calibration response "+(kind==="TRUNCATED_RESPONSE"?"was incomplete":"did not match the evidence transport"));this.name="CalibrationTransportError";}
+  readonly kind:"INVALID_RESPONSE"|"TRUNCATED_RESPONSE";
+  constructor(kind:"INVALID_RESPONSE"|"TRUNCATED_RESPONSE"){super("Normal calibration response "+(kind==="TRUNCATED_RESPONSE"?"was incomplete":"did not match the evidence transport"));this.name="CalibrationTransportError";this.kind=kind;}
 }
 export function decodeCompactCalibrationResponse(response:any,schema:any):any {
   const finish=response?.candidates?.[0]?.finishReason;
