@@ -1883,7 +1883,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     const workbook = new ExcelJS.Workbook();
     const ws = workbook.addWorksheet("YSS Full Report", { views: [{ showGridLines: false }] });
     const wsCalibration = workbook.addWorksheet("Scoring Provenance", {views:[{state:"frozen",ySplit:1}]});
-    wsCalibration.columns = [ ["Metric","path",55],["Call","call",10],["Original tier","originalTier",24],["Mapped score","mappedScore",16],["Pre-cap score","preCapScore",16],["Final score","finalScore",16],["Applicable","applicable",14],["Adjustments / reason","changes",72],["Original commentary","originalCommentary",90],["Final commentary","finalCommentary",90],["Accepted strengths (model evidence)","acceptedStrengths",90],["Accepted weaknesses (model evidence)","acceptedWeaknesses",90] ].map(([header,key,width])=>({header:String(header),key:String(key),width:Number(width)}));
+    wsCalibration.columns = [ ["Metric","path",55],["Call","call",10],["Original tier","originalTier",24],["Main-pass provisional score","mainPassProvisionalScore",24],["Mapped score","mappedScore",16],["Pre-cap score","preCapScore",16],["Final score","finalScore",16],["Applicable","applicable",14],["Adjustments / reason","changes",72],["Original commentary","originalCommentary",90],["Final commentary","finalCommentary",90],["Accepted strengths (model evidence)","acceptedStrengths",90],["Accepted weaknesses (model evidence)","acceptedWeaknesses",90] ].map(([header,key,width])=>({header:String(header),key:String(key),width:Number(width)}));
     wsCalibration.getRow(1).font={bold:true};
     const calibrationRows=getCalibrationAuditRows(critique);
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
@@ -1892,7 +1892,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     for(const [score,count] of Object.entries(getCalibrationDistribution(critique))) wsCalibration.addRow({path:"Unique tiered judgment distribution: "+score,changes:String(count)});
     const agreement=critique.calibrationAudit?.agreement;
     if(agreement){
-      for(const item of agreement.sources)wsCalibration.addRow({path:"Source agreement: "+item.name,changes:item.status+"; clear calls "+item.calls.join(", ")});
+      for(const item of agreement.sources)wsCalibration.addRow({path:"Source agreement: "+item.name,changes:(item.status==="AGREEMENT"?"MODEL_AGREEMENT":item.status)+"; clear calls "+item.calls.join(", ")+"; model agreement after candidate review, not acoustic verification."});
       wsCalibration.addRow({path:"Independent hook phrase agreement",changes:agreement.lyricStatus});
     }
     const wsEchoNest = workbook.addWorksheet("Echo Nest Scorecard", { views: [{ showGridLines: false }] });
