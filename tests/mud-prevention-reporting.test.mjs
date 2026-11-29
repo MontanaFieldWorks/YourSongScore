@@ -73,5 +73,5 @@ test("UI and public Excel use one safe formatter; raw commentary stays on labele
 test("existing historical (non-diagnostic) reports still use original submetric presentation", async () => {
   const display = await readFile("src/components/CritiqueDisplay.tsx", "utf8");
   assert.match(display, /: realSub \? realSub\.commentary : getSubScoreExplanationText\(param\.name, subScore\)/);
-  assert.match(display, /: \(fallbackWarning\) \+ \(realSub \? realSub\.commentary : getSubScoreExplanationText\(param\.name, subScore\)\)/);
+  assert.match(display, /: \(fallbackWarning\) \+ \(realSub\?\.commentary \?\? "Saved sub-metric assessment unavailable\."\)/);
 });

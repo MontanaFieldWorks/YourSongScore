@@ -22,11 +22,12 @@ const capturedNumber = (value: unknown): number | "NOT_CAPTURED" =>
 export function getClimaxTrajectoryEvidenceRows(critique: any): ClimaxEvidenceRow[] {
   const call2 = critique?.subMetricsCall2?.acousticTension?.climaxTrajectory;
   const dsp = critique?.liveMetrics;
+  const audit = critique?.calibrationAudit?.metrics?.["subMetricsCall2.acousticTension.climaxTrajectory"];
   const hasGeminiScore = finite(call2?.score);
   const hasFallbackScore = finite(dsp?.calculatedClimaxTrajectoryScore);
 
   const scoreOrigin = hasGeminiScore
-    ? "Gemini Call 2 tier-mapped quality score (used for scored metric; NOT calculated from DSP peak timing)"
+    ? (audit ? "Gemini Call 2 quality judgment; see Scoring Provenance for original tier and final adjusted score" : "Gemini Call 2 tier-mapped quality score (used for scored metric; NOT calculated from DSP peak timing)")
     : hasFallbackScore
       ? "Legacy DSP fallback score (used only because Gemini Call 2 score is unavailable)"
       : "Neither Call 2 score nor DSP fallback captured; UI may show a display default. Do not infer a verified score.";
@@ -41,9 +42,9 @@ export function getClimaxTrajectoryEvidenceRows(critique: any): ClimaxEvidenceRo
 
   return [
     { section: "Climax Trajectory", field: "Score provenance (Gemini vs DSP fallback)", value: scoreOrigin },
-    { section: "Climax Trajectory", field: "Gemini Call 2 qualityTier (model judgment)", value: capturedText(call2?.qualityTier) },
-    { section: "Climax Trajectory", field: "Gemini Call 2 numeric score (mapped tier)", value: capturedNumber(call2?.score) },
-    { section: "Climax Trajectory", field: "Original Gemini Call 2 commentary (UNVERIFIED)", value: capturedText(call2?.commentary) },
+    { section: "Climax Trajectory", field: "Gemini Call 2 qualityTier (model judgment)", value: capturedText(audit?.originalTier ?? call2?.qualityTier) },
+    { section: "Climax Trajectory", field: "Gemini Call 2 numeric score (mapped tier)", value: capturedNumber(audit?.mappedScore ?? call2?.score) },
+    { section: "Climax Trajectory", field: "Original Gemini Call 2 commentary (UNVERIFIED)", value: capturedText(audit?.originalCommentary ?? call2?.commentary) },
     { section: "Climax Trajectory", field: "Legacy DSP fallback score (not used when Call 2 is present)", value: capturedNumber(dsp?.calculatedClimaxTrajectoryScore) },
     { section: "Climax Trajectory", field: "DSP measured energy peak position (not a quality score)", value: percent },
     { section: "Climax Trajectory", field: "DSP measured energy build (not a quality score)", value: buildDb },

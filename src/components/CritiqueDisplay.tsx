@@ -5,6 +5,7 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
+import { getCalibrationAuditRows, getCalibrationDistribution } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
@@ -1583,11 +1584,11 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   // Fallbacks to avoid crashes on older or incomplete structures returned by standard API routes
   const lyricsScore = critique?.lyricalImpact?.score ?? 78;
   const lyricsClarity = critique?.lyricalImpact?.meaningClarity ?? "Lyric assessment unavailable.";
-  const lyricsFeedback = critique?.lyricalImpact?.feedback ?? "No saved lyrical assessment.";
+  const lyricsFeedback = (critique as any)?.calibrationParentSummaries?.["lyricalImpact.score"] ?? critique?.lyricalImpact?.feedback ?? "No saved lyrical assessment.";
 
   const theoryScore = critique?.musicTheory?.score ?? 84;
   const theoryStructures = critique?.musicTheory?.chordStructures ?? "Chord structure unavailable.";
-  const theoryFeedback = critique?.musicTheory?.feedback ?? "No saved music-theory assessment.";
+  const theoryFeedback = (critique as any)?.calibrationParentSummaries?.["musicTheory.score"] ?? critique?.musicTheory?.feedback ?? "No saved music-theory assessment.";
 
   const searchScore = critique?.titleSearchability?.score ?? 68;
   const searchLevel = critique?.titleSearchability?.uniquenessLevel ?? "Title assessment unavailable.";
@@ -1674,7 +1675,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric is not included in the Total Score as it has no effect on how streaming algorithms view a song",
       description: "Designed for masterpieces that transcend pop constraints. While standard radio formula rewards immediate 0:30 hooks, epics are built on atmospheric tension, complex harmony, and palette synergy. Focus on these parameters if you are writing timeless art outside the commercial box.",
-      feedback: critique?.subMetricsCall2?.artisticAnalysis?.feedback ?? "Excellent artistic alignment. The track showcases outstanding atmospheric integrity and rich metaphorical choices that transcend formulaic boundaries."
+      feedback: (critique as any)?.calibrationParentSummaries?.["subMetricsCall2.artisticAnalysis"] ?? critique?.subMetricsCall2?.artisticAnalysis?.feedback ?? "Saved artistic assessment unavailable."
     },
     {
       id: "production",
@@ -1692,7 +1693,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric identifies key genre structures and creative arrangements that influence modern playlist curators.",
       description: "Evaluates whether the creative sonic layout and acoustic landscape fit the aesthetic genre target. The three child metrics judge creative production craft; the parent Production Index may also receive a separately documented technical-finish modifier when objective audio measurements show a severe production defect.",
-      feedback: critique?.productionFinishEvidence?.summary
+      feedback: (critique as any)?.calibrationParentSummaries?.["scores.overallProduction"] ?? critique?.productionFinishEvidence?.summary
         ? `Core genre profile: ${critique?.vibe?.genre ?? "N/A"}. Subgenre: ${critique?.vibe?.subgenre ?? "N/A"}. Aesthetic blueprint style: ${critique?.vibe?.aesthetic ?? "N/A"}. Production finish cross-check: ${critique.productionFinishEvidence.summary}`
         : `Core genre profile: ${critique?.vibe?.genre ?? "N/A"}. Subgenre: ${critique?.vibe?.subgenre ?? "N/A"}. Aesthetic blueprint style: ${critique?.vibe?.aesthetic ?? "N/A"}.`
     },
@@ -1713,7 +1714,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This is an audio-based estimate of musical engagement, not observed skip behavior or a prediction of platform placement. Engagement Power contributes 80% to the Commercial Impact weighted base (Production Index contributes 20%); independently verified finish problems may then cap that result.",
       description: "Evaluates whether your track holds a listener's attention long enough to survive the algorithm's early-skip window, and whether its dynamic arc gives listeners a reason to keep listening.",
-      feedback: getFinishAwareEngagementFeedback(critique)
+      feedback: (critique as any)?.calibrationParentSummaries?.["scores.commercialReadiness"] ?? getFinishAwareEngagementFeedback(critique)
     },
     {
       id: "mix",
@@ -1733,7 +1734,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric secures clear frequency separations so that your low and high ends decode without clipping.",
       description: "Audits decibel levels, EQ notches, sibilance de-essing, low frequency separation, and relative placement in the stereo panning field.",
-      feedback: `${critique?.mixQuality?.stereoField ?? "Stereo listening commentary unavailable."} Low frequencies: ${critique?.mixQuality?.frequencyBalance?.lowEnd ?? "Low-frequency listening commentary unavailable."}. Midrange: ${critique?.mixQuality?.frequencyBalance?.midrange ?? "Midrange listening commentary unavailable."}. High-end sibilance: ${critique?.mixQuality?.frequencyBalance?.highEnd ?? "High-frequency listening commentary unavailable."}. Frequency issues: ${critique?.mixQuality?.dominanceIssues ?? "Frequency-issue listening commentary unavailable."} ${(critique as any)?.auralisExecution?.status === "AVAILABLE" ? "Auralis measurement evidence available. " : "Auralis measurement evidence unavailable. "} ${formatAuralisObjectiveEngineeringFindings(critique)}`
+      feedback: (critique as any)?.calibrationParentSummaries?.["mixQuality.score"] ? `${(critique as any).calibrationParentSummaries["mixQuality.score"]} ${formatAuralisObjectiveEngineeringFindings(critique)}` : `${critique?.mixQuality?.stereoField ?? "Stereo listening commentary unavailable."} Low frequencies: ${critique?.mixQuality?.frequencyBalance?.lowEnd ?? "Low-frequency listening commentary unavailable."}. Midrange: ${critique?.mixQuality?.frequencyBalance?.midrange ?? "Midrange listening commentary unavailable."}. High-end sibilance: ${critique?.mixQuality?.frequencyBalance?.highEnd ?? "High-frequency listening commentary unavailable."}. Frequency issues: ${critique?.mixQuality?.dominanceIssues ?? "Frequency-issue listening commentary unavailable."} ${(critique as any)?.auralisExecution?.status === "AVAILABLE" ? "Auralis measurement evidence available. " : "Auralis measurement evidence unavailable. "} ${formatAuralisObjectiveEngineeringFindings(critique)}`
     },
     {
       id: "vocals",
@@ -1754,7 +1755,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric assesses vocal pressure alignment and backing presence to secure front-of-house presence.",
       description: "Detailed performance index evaluating whether vocal takes are crisp, present, emotionally intimate, and mixed with correct pocket gain.",
-      feedback: critique?.performance?.vocalsCritique ?? "Lead tracks are balanced and fit the target layout."
+      feedback: (critique as any)?.calibrationParentSummaries?.["performance.vocalScore"] ?? critique?.performance?.vocalsCritique ?? "Saved vocal assessment unavailable."
     },
     {
       id: "instrumental",
@@ -1773,7 +1774,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric audits backing timing grids, transient levels, and tonal warmth to optimize playback punchiness.",
       description: "Evaluates the execution of backing instruments. Checks details like transient impacts, drum pacing correctness, overall tonal warmth, and timeline alignment.",
-      feedback: critique?.performance?.instrumentationCritique ?? "Grooves and backing patterns are aligned tightly on the track grid."
+      feedback: (critique as any)?.calibrationParentSummaries?.["performance.instrumentalScore"] ?? critique?.performance?.instrumentationCritique ?? "Saved instrumental assessment unavailable."
     },
     {
       id: "dna-melodic",
@@ -1790,7 +1791,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "Your hooks have high commercial memory; the pre-chorus/chorus resolution is instantly memorable.",
       description: "Examines the musical genetics that make a song catch fire. Highly memorable hooks have specific interval transitions (like major 6ths or root resolves) that trigger psychological expectation.",
-      feedback: critique?.subMetricsCall2?.melodicHooks?.feedback ?? "Outstanding hook potential. The core vocal lines in the chorus present an active, instantly hummable waveform that sticks in memory."
+      feedback: (critique as any)?.calibrationParentSummaries?.["subMetricsCall2.melodicHooks"] ?? critique?.subMetricsCall2?.melodicHooks?.feedback ?? "Saved melodic assessment unavailable."
     },
     {
       id: "dna-tension",
@@ -1807,7 +1808,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "The track demonstrates strong somatic control, pulling viewers along an elegant storytelling trajectory.",
       description: "Evaluates structural dynamics. Ensures high levels of tension building, filtering out listening fatigue by using well-placed volume and spectral variations.",
-      feedback: `${critique?.subMetricsCall2?.acousticTension?.feedback ?? "No saved artistic acoustic-tension assessment."} ${formatAuralisDynamicsFindings(critique)}`
+      feedback: `${(critique as any)?.calibrationParentSummaries?.["subMetricsCall2.acousticTension"] ?? critique?.subMetricsCall2?.acousticTension?.feedback ?? "No saved artistic acoustic-tension assessment."} ${formatAuralisDynamicsFindings(critique)}`
     },
     {
       id: "dna-density",
@@ -1825,7 +1826,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "The phrasing density lets the main hook breathe, aligning masterfully with commercial pop benchmarks.",
       description: "Analyzes the poetic rhythm in singing. Tight vocal pocketing ensures the listener understands the message effortlessly without getting distracted by clumsy syllables.",
-      feedback: critique?.subMetricsCall2?.songwritingDensity?.feedback ?? "Syllables are pocketed beautifully. The line phrasing allows the instruments to breathe while retaining a fast, modern commercial bounce."
+      feedback: (critique as any)?.calibrationParentSummaries?.["subMetricsCall2.songwritingDensity"] ?? critique?.subMetricsCall2?.songwritingDensity?.feedback ?? "Saved songwriting assessment unavailable."
     }
   ];
 
@@ -1881,6 +1882,19 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const buildFullReportBuffer = async (): Promise<Uint8Array> => {
     const workbook = new ExcelJS.Workbook();
     const ws = workbook.addWorksheet("YSS Full Report", { views: [{ showGridLines: false }] });
+    const wsCalibration = workbook.addWorksheet("Scoring Provenance", {views:[{state:"frozen",ySplit:1}]});
+    wsCalibration.columns = [ ["Metric","path",55],["Call","call",10],["Original tier","originalTier",24],["Main-pass provisional score","mainPassProvisionalScore",24],["Mapped score","mappedScore",16],["Pre-cap score","preCapScore",16],["Final score","finalScore",16],["Applicable","applicable",14],["Adjustments / reason","changes",72],["Original commentary","originalCommentary",90],["Final commentary","finalCommentary",90],["Accepted strengths (model evidence)","acceptedStrengths",90],["Accepted weaknesses (model evidence)","acceptedWeaknesses",90] ].map(([header,key,width])=>({header:String(header),key:String(key),width:Number(width)}));
+    wsCalibration.getRow(1).font={bold:true};
+    const calibrationRows=getCalibrationAuditRows(critique);
+    for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
+    for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
+    if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
+    for(const [score,count] of Object.entries(getCalibrationDistribution(critique))) wsCalibration.addRow({path:"Unique tiered judgment distribution: "+score,changes:String(count)});
+    const agreement=critique.calibrationAudit?.agreement;
+    if(agreement){
+      for(const item of agreement.sources)wsCalibration.addRow({path:"Source agreement: "+item.name,changes:(item.status==="AGREEMENT"?"MODEL_AGREEMENT":item.status)+"; clear calls "+item.calls.join(", ")+"; model agreement after candidate review, not acoustic verification."});
+      wsCalibration.addRow({path:"Independent hook phrase agreement",changes:agreement.lyricStatus});
+    }
     const wsEchoNest = workbook.addWorksheet("Echo Nest Scorecard", { views: [{ showGridLines: false }] });
     const wsEngineering = workbook.addWorksheet("Engineering Studio", { views: [{ showGridLines: false }] });
     // Diagnostic-only audit trail. These values are never used for scores or N/A decisions.
@@ -1912,6 +1926,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     betaHeader.alignment={vertical:"middle"};
     let lastBetaSection="";
     for(const entry of getAuralisBetaAuditReportRows(critique)){
+      if (/^Stage 3F-[156] /.test(entry.section) && entry.value === "NOT_CAPTURED") continue;
       const row=wsAuralisBeta.addRow(entry);
       row.alignment={vertical:"top",wrapText:true};
       row.height=31;
@@ -1922,7 +1937,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       }else{
         row.font={name:"Aptos",size:10,color:{argb:"FF334155"}};
       }
-      if(typeof entry.value==="number")row.getCell(3).numFmt="0.######";
+      if(typeof entry.value==="number")row.getCell(3).numFmt=entry.field.includes("%") ? "0.00" : "0.0#";
     }
     // This sheet does not participate in report scoring or in any analysis.
 
@@ -1972,7 +1987,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       }
       wsSourceDiagnostics.addRow({
         section: "Auralis Stage 3D-1", field: "Scoring adapter",
-        value: "DISABLED_PENDING_STAGE_3D_2 — zero adjustments; Gemini, weights and existing guardrails unchanged",
+        value: "Historical Stage 3D-1 adapter disabled; this does not describe current hybrid guardrail impact.",
       });
     }
     // Public workbook contains only verified identity STATUS and dimensions,
@@ -2324,26 +2339,22 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       {
         id: "flow",
         name: "Arrangement Flow",
-        score: critique?.arrangement?.flowScore ?? 75,
-        feedback: critique?.arrangement?.transitionsAndArc ?? "Arrangement transitions and dynamic arc data unavailable.",
+        score: critique?.arrangement?.flowScore ?? null,
+        feedback: (critique as any)?.calibrationParentSummaries?.["arrangement.flowScore"] ?? critique?.arrangement?.transitionsAndArc ?? "Arrangement transitions and dynamic arc data unavailable.",
         subParams: []
       },
       {
         id: "dynamicmod",
         name: "Dynamic Modulation",
-        score: dynamicModulationQualityScore ?? 75,
-        feedback: liveMetrics?.calculatedDynamicRangeDb != null
-          ? `${liveMetrics.calculatedDynamicRangeDb} dB legacy sustained contrast between the track's quiet and loud sections (85th pct: ${liveMetrics?.calculatedDynamicHighPercentileDb ?? "--"} dB, 15th pct: ${liveMetrics?.calculatedDynamicLowPercentileDb ?? "--"} dB).`
-          : "Legacy sustained contrast unavailable for this track.",
+        score: dynamicModulationQualityScore,
+        feedback: [critique?.subMetricsCall2?.acousticTension?.dynamicModulation?.commentary ?? "Saved assessment unavailable.", formatAuralisDynamicsFindings(critique)].join(" "),
         subParams: []
       },
       {
         id: "climax",
         name: "Climax Trajectory",
-        score: climaxTrajectoryQualityScore ?? 75,
-        feedback: liveMetrics?.calculatedClimaxPositionRatio != null
-          ? `Peak energy lands at ${Math.round(liveMetrics.calculatedClimaxPositionRatio * 100)}% through the track, with a ${liveMetrics?.calculatedClimaxBuildDb ?? "--"} dB build from the opening baseline.`
-          : "Real climax trajectory data unavailable for this track.",
+        score: climaxTrajectoryQualityScore,
+        feedback: [critique?.subMetricsCall2?.acousticTension?.climaxTrajectory?.commentary ?? "Saved assessment unavailable.", formatAuralisDynamicsFindings(critique)].join(" "),
         subParams: []
       }
     ];
@@ -2381,30 +2392,31 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
         addAggRow(colors, group.agg, aggScoreMap[group.agg] ?? null, aggNoteMap[group.agg] ?? "");
         lastAgg = group.agg;
       }
-      const coreExportScore = m.applicable === false ? "N/A" : m.score;
+      const coreSavedPaths:Record<string,any>={production:critique?.scores?.overallProduction,readiness:critique?.scores?.commercialReadiness,mix:critique?.mixQuality?.score,vocals:critique?.performance?.vocalScore,instrumental:critique?.performance?.instrumentalScore,artistic:critique?.subMetricsCall2?.artisticAnalysis?.score,lyrics:critique?.lyricalImpact?.score,theory:critique?.musicTheory?.score,"dna-melodic":critique?.subMetricsCall2?.melodicHooks?.score,"dna-tension":critique?.subMetricsCall2?.acousticTension?.score,"dna-density":critique?.subMetricsCall2?.songwritingDensity?.score};
+      const coreExportScore = m.applicable === false ? "N/A" : (Object.prototype.hasOwnProperty.call(coreSavedPaths,m.id)?coreSavedPaths[m.id]:m.score) ?? "Unavailable";
       addCoreRow(colors, m.name, coreExportScore, (m.feedback || "").replace(/\n/g, " ").replace(/(\d+\s*)?[+-]\s*\d+\s*points?:\s*/gi, ""));
       (m.subParams || []).forEach((param: any, idx: number) => {
         const realSub = getRealSubMetric(critique, m.id, idx);
         const diagnosticMud = m.id === "mix" && idx === 0 && isMudDiagnosticCritique(critique);
-        const subScore = realSub ? realSub.score : getSubScore(m.score, idx, m.subParams.length, m.id);
+        const subScore = realSub?.score ?? "Unavailable";
         const fallbackWarning = realSub ? "" : getFallbackWarning(critique, m.id);
         const subText = diagnosticMud
           ? getMudPreventionPublicCommentary(critique)
-          : (fallbackWarning) + (realSub ? realSub.commentary : getSubScoreExplanationText(param.name, subScore));
+          : (fallbackWarning) + (realSub?.commentary ?? "Saved sub-metric assessment unavailable.");
         // A parent-level N/A must propagate to every child. Some model responses correctly
         // mark the parent metric not applicable while child placeholders still carry score 0
         // without their own applicable flag. Checking only the child would export that 0 as a
         // real failure. Either parent or child N/A therefore exports as N/A.
         const exportScore = diagnosticMud ? "DIAGNOSTIC ONLY" :
           m.applicable === false || realSub?.applicable === false ? "N/A" : subScore;
-        addSubRow(param.name, exportScore, (subText || "").replace(/\n/g, " ").replace(/(\d+\s*)?[+-]\s*\d+\s*points?:\s*/gi, ""));
+        addSubRow(param.name + (m.id === "dna-tension" ? (idx===0 ? " — same judgment as Dynamic Modulation" : " — same judgment as Climax Trajectory") : ""), exportScore, (subText || "").replace(/\n/g, " ").replace(/(\d+\s*)?[+-]\s*\d+\s*points?:\s*/gi, ""));
       });
     });
 
     // Sections not part of the core scored critique - informational status only
     addAggRow(CATS["STREAMING READINESS"], "STREAMING ALIGNMENT", null, "INFO ONLY - Echo Nest-style data (Danceability, Energy, Acousticness, Valence, Speechiness, Liveness). Most fields are now genuinely live (real audio measurements or real Gemini judgment); this section intentionally carries no separate numeric score, since its former duplicate score was retired.", true);
     addAggRow(CATS["STREAMING READINESS"], "ALGO SANDBOX", null, "INFO ONLY - Interactive tools (Cosine Similarity Mapping, Circumplex Mood Plotter, Sequential Variance Lab). Now seeded with real per-song data; target playlist coordinates remain illustrative estimates, not precise real values.", true);
-    addAggRow(CATS["SONIC SOUNDPRINT"], "ENGINEERING STUDIO", null, "INFO ONLY - Full diagnostic toolkit (Harmonic Resolution, Signal & Levels, Dynamics Profile, Visualizations, Genre Compliance, Noise & Artifacts, Arrangement Patterns, Stereo Azimuth). Fully audited and genre-aware throughout; true independent 6-band FFT measurement remains a planned future upgrade.", true);
+    addAggRow(CATS["SONIC SOUNDPRINT"], "ENGINEERING STUDIO", null, "INFO ONLY - Full diagnostic toolkit (Harmonic Resolution, Signal & Levels, Dynamics Profile, Visualizations, Genre Compliance, Noise & Artifacts, Arrangement Patterns, Stereo Azimuth). Includes the saved Auralis measured spectrum when available; other diagnostic views may use labeled legacy estimates.", true);
 
     // === ECHO NEST SCORECARD TAB ===
     wsEchoNest.getColumn(1).width = 4;

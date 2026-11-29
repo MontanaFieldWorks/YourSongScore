@@ -1,0 +1,271 @@
+// Normal-analysis scoring audit. No dependency on A2, audio or provider APIs.
+export const CALIBRATION_VERSION = "evidence-calibration-v1";
+type AuditValue = number | null;
+type Stage = { stage: string; score: AuditValue; applicable: boolean; reason: string };
+export type MetricAudit = { path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
+export type CalibrationAudit = { version: typeof CALIBRATION_VERSION; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult };
+const numeric = (x: unknown): AuditValue => typeof x === "number" && Number.isFinite(x) ? x : null;
+const text = (x: unknown) => typeof x === "string" ? x.slice(0, 4000) : "";
+const at = (root: any, path: string) => path.split(".").reduce((v, key) => v?.[key], root);
+const parentFields: Record<string, [string,string]> = {
+  "scores.overallProduction": ["scores", "productionFeedback"],
+  "scores.commercialReadiness": ["scores", "commercialFeedback"],
+  "mixQuality.score": ["mixQuality", "dominanceIssues"],
+  "performance.vocalScore": ["performance", "vocalsCritique"],
+  "performance.instrumentalScore": ["performance", "instrumentationCritique"],
+  "arrangement.flowScore": ["arrangement", "transitionsAndArc"],
+  "lyricalImpact.score": ["lyricalImpact", "feedback"],
+  "musicTheory.score": ["musicTheory", "feedback"],
+  "titleSearchability.score": ["titleSearchability", "feedback"],
+};
+const metricGroups: Record<number,string[]> = {
+  1: ["spectralMatch","dynamicVariety","paletteCohesion","aestheticDesign","spaceAndDensity","mudPrevention","sibilanceShaving","lowEndDivision","midrangeSpacing","stereoWidth","seoUniqueness","seoDiscoverability"],
+  2: ["artisticAnalysis.artisticAlignment","artisticAnalysis.atmosphericDepth","artisticAnalysis.harmonicIntrigue","artisticAnalysis.paletteSynergy","melodicHooks.intervalMemory","melodicHooks.syllabicPlacement","acousticTension.dynamicModulation","acousticTension.climaxTrajectory","songwritingDensity.vocalPocketing","songwritingDensity.poeticBrevity","artisticAnalysis","melodicHooks","acousticTension","songwritingDensity"],
+  3: ["compositionFlowSubs.structuralBuild","compositionFlowSubs.melodicTension","compositionFlowSubs.hookPlacement","compositionFlowSubs.sectionalContrast","vocalTrackingSubs.pitchAccuracy","vocalTrackingSubs.dynamicDelivery","vocalTrackingSubs.vocalLayerFit","instrumentalStagingSubs.timelineGridCohesion","instrumentalStagingSubs.transientPunch","instrumentalStagingSubs.melodicStaging","instrumentalStagingSubs.instrumentalWarmth","lyricalImpactSubs.meaningClarity","lyricalImpactSubs.clicheAvoidance","musicTheorySubs.chordDynamics","musicTheorySubs.harmonicVariety","musicTheorySubs.formAndStructure"],
+};
+function snapshot(c: any, path: string) {
+  const parent = parentFields[path];
+  const node = parent ? at(c,parent[0]) : at(c,path);
+  if (!node) return null;
+  const applicable = path === "performance.vocalScore" ? node.vocalApplicable !== false : node.applicable !== false && node.scoringStatus !== "DIAGNOSTIC_ONLY";
+  return { score: applicable ? numeric(parent ? at(c,path) : node.score) : null, applicable,
+    commentary: text(parent ? node[parent[1]] : node.commentary ?? node.feedback),
+    tier: typeof node.qualityTier === "string" ? node.qualityTier : null };
+}
+export function initializeCalibrationAudit(c: any) {
+  if (!c || c.calibrationAudit) return;
+  c.calibrationAudit = {version:CALIBRATION_VERSION,metrics:{},hypotheticalCaps:{}};
+  captureCalibrationCall(c,0);
+}
+export function captureCalibrationCall(c: any, call: number) {
+  const audit: CalibrationAudit | undefined = c?.calibrationAudit;
+  if (audit?.version !== CALIBRATION_VERSION) return;
+  const paths = call === 0 ? Object.keys(parentFields) : (metricGroups[call] ?? []).map(p => "subMetricsCall"+call+"."+p);
+  for (const path of paths) {
+    const v = snapshot(c,path);
+    if (!v || audit.metrics[path]) continue;
+    audit.metrics[path] = {path,call,originalTier:v.tier,mappedScore:v.score,originalCommentary:v.commentary,originalApplicable:v.applicable,stages:[]};
+  }
+}
+export function captureCalibrationStage(c: any, stage: string, reason: string) {
+  const audit: CalibrationAudit | undefined = c?.calibrationAudit;
+  if (audit?.version !== CALIBRATION_VERSION) return;
+  for (const row of Object.values(audit.metrics)) {
+    const v = snapshot(c,row.path);
+    if (!v) continue;
+    const prior = row.stages[row.stages.length-1];
+    if (v.score !== (prior ? prior.score : row.mappedScore) || v.applicable !== (prior ? prior.applicable : row.originalApplicable)) {
+      row.stages.push({stage,score:v.score,applicable:v.applicable,reason});
+    }
+  }
+}
+export function recordCalibrationCap(c: any,path: string,stage: string,reason: string,cap: number) {
+  const row: MetricAudit | undefined = c?.calibrationAudit?.metrics?.[path];
+  const v = snapshot(c,path);
+  if (row && v) row.stages.push({stage,score:v.score,applicable:v.applicable,reason:reason+"; ceiling="+cap});
+}
+export function getCalibrationAuditRows(c: any) {
+  const audit: CalibrationAudit | undefined = c?.calibrationAudit;
+  if (audit?.version !== CALIBRATION_VERSION) return [];
+  return Object.values(audit.metrics).map(row => {
+    const v = snapshot(c,row.path);
+    const first = row.stages[0];
+    const firstCeiling=row.stages.find(s=>s.reason.includes("ceiling="));
+    const preCap=firstCeiling ? (row.stages[row.stages.indexOf(firstCeiling)-1]?.score ?? row.mappedScore) : row.mappedScore;
+    return {path:row.path,call:row.call,originalTier:row.originalTier ?? "NOT_CAPTURED",mainPassProvisionalScore:row.call===0?row.mappedScore??"N/A":"",mappedScore:row.call===0?"":row.mappedScore ?? "N/A",
+      preCapScore:row.call===0?"":preCap ?? "N/A",finalScore:v?.score ?? "N/A",applicable:v?.applicable ?? false,
+      changes:(row.call===0?"Main-pass provisional assessment; final score uses recomputed children where applicable.\n":"")+(row.stages.map(s=>s.stage+": "+(s.score??"N/A")+" ("+s.reason+")").join("\n") || "NONE"),
+      originalCommentary:row.originalCommentary,finalCommentary:c.calibrationParentSummaries?.[row.path] ?? v?.commentary ?? "",
+      acceptedStrengths:JSON.stringify(at(c,row.path)?.acceptedStrengths ?? []),acceptedWeaknesses:JSON.stringify(at(c,row.path)?.acceptedWeaknesses ?? []),
+      firstChange:first?.stage ?? "NONE"};
+  });
+}
+
+// Provisional beta policy: LRA describes delivered loudness movement, not musical tension.
+export function getCalibrationDynamicsCaps(lra: number | undefined, contrast: number | undefined, source: string) {
+  const l = typeof lra === "number" && Number.isFinite(lra) ? lra : undefined;
+  const c = typeof contrast === "number" && Number.isFinite(contrast) ? contrast : undefined;
+  const formerLraCap = l === undefined ? null : l<=2?72:l<=3?78:l<=4?82:l<=6?86:null;
+  const formerContrastCap = c === undefined ? null : c<=.5?65:c<=2?Math.round(65+(c-.5)/1.5*15):c<=4?Math.round(80+(c-2)/2*5):null;
+  const formerCaps=[formerLraCap,formerContrastCap].filter((v):v is number=>v!==null);
+  const formerModulationCap=formerCaps.length?Math.min(...formerCaps):null;
+  return {activeVarietyCap:source==="AURALIS"&&l!==undefined&&l<=3?(l<=2?72:78):null,
+    formerLraCap,formerContrastCap,formerModulationCap,formerVarietyCap:formerModulationCap===null?null:Math.min(86,formerModulationCap+7)};
+}
+
+export const NORMAL_CALIBRATION_PROMPT = `Evaluate the actual audible result, not reputation, metadata, genre popularity, complexity, or a target numerical distribution. Conventional execution can be exceptional. Use the following quality tiers directly; no numerical default, target score, or starting score.
+REFERENCE: compelling evidence of reference-quality execution, exceptionally sustained or musically effective.
+EXCEPTIONAL: distinctly exceptional control, craft or musical effectiveness.
+ABOVE_AVERAGE: a demonstrable strength beyond competent execution.
+PROFESSIONAL_HIGH: strong, well-controlled execution.
+PROFESSIONAL: competent, effective execution.
+LIMITED: a meaningful but limited weakness.
+MATERIAL_ISSUE: a substantial weakness compromising the result.
+SEVERE: fundamental or persistent failure.
+Control metrics judge sustained control and musical effectiveness, including conventional, sparse or exposed material. Achievement metrics judge actual creative or musical achievement within the metric definition, not novelty for its own sake. A conventional chord vocabulary may be narrow yet exceptionally effective; distinguish breadth from execution. Genre appropriateness removes an unfair penalty, but neither genre nor a raw measurement establishes quality.
+Decide from evidence before assigning the tier. A high tier needs at least one concrete audible strength with a specific section or time and why it matters; no arbitrary number of difficult passages. A below-professional tier requires a concrete weakness with a meaningful musical consequence. Minor imperfections, even repeated ones, need not preclude excellence. Severity and recurrence are distinct. Acknowledge uncertainty. Do not manufacture weaknesses or conceal them. Never treat density, warmth, narrow stereo, simplicity, vintage sound or intentional rhythmic pocket as defects by themselves.
+For every tiered child return strengths and weaknesses arrays (empty if none established). Each strength has observation, location (section or time), consequence, confidence CLEAR/PROBABLE/UNCERTAIN, sourceNames (exact names independently heard; empty for source-neutral evidence), lyricPhrase (empty unless the observation depends on an actual quoted phrase). Each weakness uses the same fields plus severity MINOR_ISOLATED/NOTICEABLE_LIMITED/RECURRING/STRUCTURAL, recurrence ISOLATED/REPEATED/THROUGHOUT and impact MINOR/NOTICEABLE/MATERIAL/SEVERE. Severity is not determined by repetition alone. Use multiple entries when genuinely distinct locations matter. Commentary must reflect the evidence, without invented processing history or scoring arithmetic. Do not claim isolated instruments, masking or compression settings from stereo measurements. Treat Auralis values as supporting or contrary descriptive evidence, never points. Raw DSP proxies are not isolated-source measurements. Keep all applicability and independent role-audit requirements. Use N/A only when the metric genuinely does not apply, not for a low-quality performance.`;
+export const NORMAL_METRIC_DEFINITIONS: Record<number,string> = {
+  1:`Spectral Match: tonal balance in intended musical context; no measured genre-reference match is established. Dynamic Variety: variation in delivered intensity across sections, not creative tension alone. Aesthetic Design: intentional audible sonic architecture; Palette Cohesion: complementary textures within their musical context, not mere timbral uniformity. Space & Density: intelligibility and musical use of space, including intentional dense arrangements. Mud Prevention: diagnostic only, no validated quality verdict. Midrange Spacing: audible clarity of principal roles, not a flatness threshold. Low-End Division: separation of independently audible percussion and independent sustained bass; if the roles are absent or not established, mark not applicable. Return all existing source role fields; pitched attacks, generic pulses and ostinati are not drums. Sibilance Shaving: actual vocal/spoken consonants only; instrumental tracks are not applicable. Stereo Width: appropriate image, placement and mono compatibility; no universal preferred width. SEO fields are blind and not applicable.`,
+  2:`Artistic Alignment: conviction and coherent creative identity. Atmospheric Depth: effective dimension and depth, not quantity of reverb. Harmonic Intrigue: musical harmonic interest, not complexity alone. Palette Synergy: complementary artistic contributions of audible textures. Interval Memory: memorable melodic contour. Syllabic Placement: effective lyric syllable placement, not applicable without lyrics. Dynamic Modulation: musical expressive movement and tension, not determined by LRA. Climax Trajectory: preparation, impact and resolution in musical context, not automatically the loudest moment. Vocal Pocketing and Poetic Brevity: effective vocal phrasing and lyrical economy; not applicable without the relevant vocal/lyric material. Mood valence, speechiness and acousticness are descriptive numeric continua, not quality tiers.`,
+  3:`Structural Build: effective preparation and pacing. Melodic Tension: effective melodic anticipation and release. Hook Placement: effectiveness of motif or hook placement, not fame or presumed retention. Sectional Contrast: effective differentiation of musical sections. Pitch Accuracy: sustained note targeting and intonation in context; honor expressive inflection. Dynamic Delivery: expressive vocal phrasing and control, not inferred compression. Vocal Layer Fit: only when real backing/doubled/harmony layers are present; solo lead is N/A and return backingVocalLayersPresent honestly. Timeline Grid Cohesion: stable musical pocket, not necessarily mechanical alignment. Transient Punch: audible articulation and impact; crest/LUFS can support but not prove this. Melodic Staging: placement and intelligibility. Instrumental Warmth: musically effective timbral body, not a universal spectral ideal. Meaning Clarity and Cliche Avoidance: actual themes and lyrical craft, N/A without lyrics; do not invent quotes. Chord Dynamics: effective harmonic movement and voice-leading; detected vocabulary is corroborative only. Harmonic Variety: breadth of distinct harmonic vocabulary, not overall craft. Form and Structure: pacing, development and resolution; valid forms include instrumental, through-composed and minimalist works; do not invent verse/chorus labels. Independently return lowEndRoleAudit: identify a specific low-percussion source and separate bass foundation from scratch, with distinct audible cue; if uncertain do not corroborate. Do not infer drums from rhythmic pitched attacks or onset bars. Do not infer electronic genre from sampled orchestral timbres.`
+};
+type Evidence = { observation: string; location: string; consequence: string; confidence: string; sourceNames: string[]; lyricPhrase: string; severity?: string; recurrence?: string; impact?: string };
+const present = (v: unknown, max=800): v is string => typeof v==="string" && v.trim().length>0 && v.length<=max;
+const located = (v: unknown): v is string => present(v,160) && !/^(?:unknown|none|n\/?a|unspecified|somewhere|not established|not applicable|this song|the track|the recording|various|multiple sections)$/i.test(v.trim());
+function validEvidence(value: unknown, weakness: boolean): value is Evidence {
+  if (!value || typeof value!=="object") return false;
+  const e=value as Evidence;
+  return present(e.observation) && located(e.location) && present(e.consequence) &&
+    ["CLEAR","PROBABLE","UNCERTAIN"].includes(e.confidence) &&
+    Array.isArray(e.sourceNames) && e.sourceNames.length<=12 && e.sourceNames.every(n=>present(n,100)) &&
+    typeof e.lyricPhrase==="string" && e.lyricPhrase.length<=300 &&
+    (!weakness || (["MINOR_ISOLATED","NOTICEABLE_LIMITED","RECURRING","STRUCTURAL"].includes(e.severity??"") &&
+      ["ISOLATED","REPEATED","THROUGHOUT"].includes(e.recurrence??"") &&
+      ["MINOR","NOTICEABLE","MATERIAL","SEVERE"].includes(e.impact??"")));
+}
+export function checkMetricEvidence(metric:any, eligible:(e:Evidence)=>boolean=()=>true) {
+  const score=numeric(metric?.score);
+  if(score===null||metric?.applicable===false||metric?.scoringStatus==="DIAGNOSTIC_ONLY")return {score,reasons:[] as string[],strengths:[] as Evidence[],weaknesses:[] as Evidence[]};
+  const strengths=(Array.isArray(metric.strengths)?metric.strengths.slice(0,12):[]).filter((v:unknown)=>validEvidence(v,false)).filter((e:Evidence)=>e.confidence==="CLEAR"&&eligible(e)) as Evidence[];
+  const weaknesses=(Array.isArray(metric.weaknesses)?metric.weaknesses.slice(0,12):[]).filter((v:unknown)=>validEvidence(v,true)).filter((e:Evidence)=>e.confidence==="CLEAR"&&eligible(e)) as Evidence[];
+  let result=score;const reasons:string[]=[];
+  if(score>=90&&!strengths.length){result=88;reasons.push("HIGH_TIER_WITHOUT_LOCATED_ELIGIBLE_STRENGTH");}
+  const meaningful=weaknesses.filter(e=>e.impact!=="MINOR");
+  if(new Set(weaknesses.filter(e=>e.severity==="MINOR_ISOLATED").map(e=>normalized(e.observation))).size < weaknesses.filter(e=>e.severity==="MINOR_ISOLATED").length) reasons.push("REPEATED_ISOLATED_OBSERVATION_REQUIRES_REVIEW; no recurrence-only penalty");
+  if(score<85&&!meaningful.length){result=85;reasons.push("LOW_TIER_WITHOUT_ELIGIBLE_CONSEQUENTIAL_WEAKNESS");}
+  const isolatedNoticeableLocations=new Set(weaknesses.filter(e=>e.impact==="NOTICEABLE"&&e.recurrence==="ISOLATED").map(e=>normalized(e.location)));
+  if(isolatedNoticeableLocations.size>=2&&result>79){result=79;reasons.push("CONSEQUENTIAL_WEAKNESS_NOTICEABLE_DISTINCT_LOCATIONS; ceiling=79");}
+  for(const e of weaknesses){
+    if(e.severity==="MINOR_ISOLATED"&&(e.recurrence!=="ISOLATED"||e.impact!=="MINOR"))reasons.push("SEVERITY_RECURRENCE_INCONSISTENT; consequence and recurrence assessed separately");
+    if(e.severity==="STRUCTURAL"&&e.recurrence!=="THROUGHOUT")reasons.push("STRUCTURAL_RECURRENCE_INCONSISTENT; consequence assessed separately");
+    const cap=e.impact==="SEVERE"&&e.recurrence==="THROUGHOUT"?58:e.impact==="MATERIAL"||e.impact==="SEVERE"?71:e.impact==="NOTICEABLE"&&e.recurrence!=="ISOLATED"?79:e.impact==="NOTICEABLE"?88:null;
+    if(cap!==null&&result>cap){result=cap;reasons.push("CONSEQUENTIAL_WEAKNESS_"+e.impact+"_"+e.recurrence+"; ceiling="+cap);}
+  }
+  return {score:result,reasons,strengths,weaknesses};
+}
+function evidenceReviewExplanation(reasons:string[]):string {
+  const notes:string[]=[];
+  if(reasons.some(r=>r.startsWith("HIGH_TIER_WITHOUT")))notes.push("The original high assessment lacked a located, corroborated strength, so it was returned to the nearest supported professional tier.");
+  if(reasons.some(r=>r.startsWith("LOW_TIER_WITHOUT")))notes.push("The original adverse assessment lacked a corroborated weakness with a meaningful musical consequence, so it was returned to a professional tier. The original criticism is not an accepted finding.");
+  if(reasons.some(r=>r.startsWith("CONSEQUENTIAL_WEAKNESS")))notes.push("The final score reflects the musical consequence and recurrence of retained weaknesses, including distinct affected locations where relevant.");
+  return notes.join(" ");
+}
+export function applyCalibrationEvidence(c:any,eligible:(e:Evidence,path:string)=>boolean=()=>true) {
+  if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
+  for(const row of Object.values(c.calibrationAudit.metrics) as MetricAudit[]){
+    if(!row.originalTier||row.path.endsWith(".mudPrevention"))continue;
+    const metric=at(c,row.path);
+    if(!metric)continue;
+    const result=checkMetricEvidence(metric,e=>eligible(e,row.path));
+    if(result.score!==null&&result.score!==metric.score){
+      metric.score=result.score;
+      metric.commentary=(metric.commentary??"")+" Evidence review: "+evidenceReviewExplanation(result.reasons);
+      row.stages.push({stage:"SERVER_EVIDENCE",score:result.score,applicable:metric.applicable!==false,reason:result.reasons.join("; ")});
+    }else if(result.reasons.length){
+      row.stages.push({stage:"SERVER_EVIDENCE",score:result.score,applicable:metric.applicable!==false,reason:result.reasons.join("; ")});
+    }
+    metric.acceptedStrengths=result.strengths;
+    metric.acceptedWeaknesses=result.weaknesses;
+  }
+}
+
+type SourceObservation = {name:string;confidence:string;decision:string};
+type AgreementResult = { sources: {name:string;status:string;calls:number[]}[]; lyricStatus:string; lyricPhrase:string|null };
+const normalized = (s:string)=>s.trim().toLowerCase().replace(/\s+/g," ");
+const phraseKey = (s:string)=>normalized(s.normalize("NFKC")).replace(/[“”‘’"'.!?;,]/g,"").trim();
+export function calibrationSourceContext(c:any):string {
+  const names=Array.isArray(c?.audibleSources)?c.audibleSources.slice(0,24).map((s:any)=>s?.name).filter((v:unknown)=>present(v,100)):[];
+  return "\nSource reconciliation only: earlier candidate names (not facts): "+JSON.stringify(names)+". Independently listen; return CONFIRM, QUESTION or REJECT per candidate and add genuinely audible alternatives. Do not anchor quality judgments to these candidates. Do not inherit any lyric phrase.";
+}
+export function reconcileCalibrationAgreement(c:any):AgreementResult {
+  const inputs=[c,c?.subMetricsCall1Failed?null:c?.subMetricsCall1,c?.subMetricsCall2Failed?null:c?.subMetricsCall2,c?.subMetricsCall3Failed?null:c?.subMetricsCall3];
+  const map=new Map<string,{name:string;clear:Set<number>;contested:boolean}>();
+  inputs.forEach((input,call)=>{
+    if(!Array.isArray(input?.audibleSources))return;
+    for(const v of input.audibleSources.slice(0,24) as SourceObservation[]){
+      if(!v||!present(v.name,100)||!["CLEAR","PROBABLE","UNCERTAIN"].includes(v.confidence)||!["CONFIRM","QUESTION","REJECT"].includes(v.decision))continue;
+      const key=normalized(v.name),item=map.get(key)??{name:v.name,clear:new Set<number>(),contested:false};
+      if(v.decision!=="CONFIRM")item.contested=true;
+      if(v.decision==="CONFIRM"&&v.confidence==="CLEAR")item.clear.add(call);
+      map.set(key,item);
+    }
+  });
+  const sources=[...map.values()].map(v=>({name:v.name,status:v.contested?"CONTESTED":v.clear.size>=2?"MODEL_AGREEMENT":"UNCONFIRMED",calls:[...v.clear]}));
+  const first=inputs[0]?.hookPhrase,last=inputs[3]?.hookPhrase;
+  const haveBoth=first?.confidence==="CLEAR"&&last?.confidence==="CLEAR"&&present(first.text,300)&&present(last.text,300);
+  const agreed=haveBoth&&phraseKey(first.text)!==""&&phraseKey(first.text)===phraseKey(last.text);
+  return {sources,lyricStatus:agreed?"MODEL_AGREEMENT":haveBoth?"DISAGREEMENT":"NOT_ESTABLISHED",lyricPhrase:agreed?first.text:null};
+}
+export function applyCalibrationReconciledEvidence(c:any) {
+  if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
+  const agreement=reconcileCalibrationAgreement(c);
+  c.calibrationAudit.agreement=agreement;
+  const allowed=new Set(agreement.sources.filter(x=>x.status==="MODEL_AGREEMENT").map(x=>normalized(x.name)));
+  // Derive dependencies only from the run's own inventory, not a global keyword list.
+  const inventory=agreement.sources.map(x=>({key:normalized(x.name),pattern:new RegExp("(?<![\\p{L}\\p{N}_])"+normalized(x.name).replace(/[.*+?^$(){}|[\]\\]/g,"\\$&")+"(?![\\p{L}\\p{N}_])","u")}));
+  const lyricDependent=(path:string)=>/\.(?:hookPlacement|syllabicPlacement|poeticBrevity|vocalPocketing|meaningClarity|clicheAvoidance)$/.test(path);
+  const eligible=(e:Evidence,path:string)=>{
+    const prose=[e.observation,e.consequence];
+    const dependencies=new Set(e.sourceNames.map(normalized));
+    for(const source of inventory)if(prose.some(value=>source.pattern.test(normalized(value))))dependencies.add(source.key);
+    const phrases=e.lyricPhrase?[e.lyricPhrase]:[];
+    if(lyricDependent(path))for(const value of prose){
+      // Apostrophes inside words are not quotation delimiters.
+      for(const match of value.matchAll(/"([^"\n]+)"|“([^”\n]+)”|(?<![\p{L}\p{N}])'(.+?)'(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])‘(.+?)’(?![\p{L}\p{N}])/gu)){
+        phrases.push(match[1]??match[2]??match[3]??match[4]);
+      }
+    }
+    return [...dependencies].every(name=>allowed.has(name))&&phrases.every(phrase=>!!agreement.lyricPhrase&&phraseKey(phrase)!==""&&phraseKey(phrase)===phraseKey(agreement.lyricPhrase));
+  };
+  applyCalibrationEvidence(c,eligible);
+  for(const row of Object.values(c.calibrationAudit.metrics) as MetricAudit[]){
+    if(!row.originalTier)continue;
+    const metric=at(c,row.path);
+    if(!metric)continue;
+    const contested=[...(Array.isArray(metric.strengths)?metric.strengths.slice(0,12).filter((e:unknown)=>validEvidence(e,false)):[]),...(Array.isArray(metric.weaknesses)?metric.weaknesses.slice(0,12).filter((e:unknown)=>validEvidence(e,true)):[])].filter((e:Evidence)=>!eligible(e,row.path));
+    if(contested.length){
+      metric.commentary=(metric.commentary??"")+" Source/lyric evidence not corroborated across passes; related claims remain uncertain and are not accepted findings.";
+      row.stages.push({stage:"MODEL_RECONCILIATION",score:numeric(metric.score),applicable:metric.applicable!==false,reason:"SOURCE_OR_LYRIC_DEPENDENCY_NOT_CORROBORATED; excluded evidence="+contested.length});
+    }
+  }
+}
+
+// Use accepted evidence and final child assessments, not the main pass's discarded parent judgment.
+const summaryGroups: Record<string,string[]> = {
+ "scores.overallProduction":["1.aestheticDesign","1.spaceAndDensity","1.paletteCohesion"],
+ "scores.commercialReadiness":["3.compositionFlowSubs.hookPlacement","1.dynamicVariety","1.spectralMatch","3.compositionFlowSubs.sectionalContrast"],
+ "mixQuality.score":["1.midrangeSpacing","1.lowEndDivision","1.sibilanceShaving","1.stereoWidth"],
+ "performance.vocalScore":["3.vocalTrackingSubs.pitchAccuracy","3.vocalTrackingSubs.dynamicDelivery","3.vocalTrackingSubs.vocalLayerFit"],
+ "performance.instrumentalScore":["3.instrumentalStagingSubs.timelineGridCohesion","3.instrumentalStagingSubs.transientPunch","3.instrumentalStagingSubs.melodicStaging","3.instrumentalStagingSubs.instrumentalWarmth"],
+ "arrangement.flowScore":["3.compositionFlowSubs.structuralBuild","3.compositionFlowSubs.melodicTension","3.compositionFlowSubs.hookPlacement","3.compositionFlowSubs.sectionalContrast"],
+ "lyricalImpact.score":["3.lyricalImpactSubs.meaningClarity","3.lyricalImpactSubs.clicheAvoidance"],
+ "musicTheory.score":["3.musicTheorySubs.chordDynamics","3.musicTheorySubs.harmonicVariety","3.musicTheorySubs.formAndStructure"],
+ "subMetricsCall2.artisticAnalysis":["2.artisticAnalysis.artisticAlignment","2.artisticAnalysis.harmonicIntrigue","2.artisticAnalysis.atmosphericDepth","2.artisticAnalysis.paletteSynergy"],
+ "subMetricsCall2.melodicHooks":["2.melodicHooks.intervalMemory","2.melodicHooks.syllabicPlacement"],
+ "subMetricsCall2.acousticTension":["2.acousticTension.dynamicModulation","2.acousticTension.climaxTrajectory"],
+ "subMetricsCall2.songwritingDensity":["2.songwritingDensity.vocalPocketing","2.songwritingDensity.poeticBrevity"]
+};
+const metricPath = (key:string) => "subMetricsCall"+key;
+const displayName=(path:string)=>path.split(".").pop()!.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./,v=>v.toUpperCase());
+export function summarizeCalibrationParents(c:any) {
+ if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
+ c.calibrationParentSummaries={};
+ for(const [parent,keys] of Object.entries(summaryGroups)){
+   const children=keys.map(k=>({key:k,metric:at(c,metricPath(k))})).filter(v=>v.metric?.applicable!==false&&numeric(v.metric?.score)!==null);
+   if(!children.length){c.calibrationParentSummaries[parent]="No applicable saved child assessments.";continue;}
+   const fragments=children.map(({key,metric})=>{
+     const strength=metric.acceptedStrengths?.[0], weakness=metric.acceptedWeaknesses?.[0];
+     const observed=[strength?"Strength ("+strength.location+"): "+strength.observation:null,weakness?"Weakness ("+weakness.location+"): "+weakness.observation:null].filter(Boolean);
+     const audit=c.calibrationAudit.metrics[metricPath(key)] as MetricAudit|undefined;
+     const changed=audit?.stages.some(v=>v.score!==audit.mappedScore);
+     return displayName(key)+": "+(observed.length?observed.join("; "):"No corroborated specific finding retained")+(changed?"; scoring adjustment recorded in provenance":"")+".";
+   });
+   c.calibrationParentSummaries[parent]=fragments.join(" ");
+ }
+}
+export function getCalibrationDistribution(c:any) {
+ return getCalibrationAuditRows(c).filter(row=>row.originalTier!=="NOT_CAPTURED"&&row.applicable&&typeof row.finalScore==="number"&&!row.path.endsWith(".mudPrevention")).reduce((out,row)=>{
+   const score=String(row.finalScore);out[score]=(out[score]??0)+1;return out;
+ },{} as Record<string,number>);
+}

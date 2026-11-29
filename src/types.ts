@@ -160,6 +160,7 @@ export interface SonicLensSavedMasterEqProfile {
 }
 
 export interface CritiqueData {
+  calibrationAudit?: import("./lib/scoringCalibration").CalibrationAudit;
   productionScoringVersion?: string;
   vibe: VibeCritique;
   mixQuality: MixQualityCritique;
