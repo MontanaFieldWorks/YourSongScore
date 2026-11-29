@@ -72,9 +72,9 @@ export function getCalibrationAuditRows(c: any) {
     const first = row.stages[0];
     const firstCeiling=row.stages.find(s=>s.reason.includes("ceiling="));
     const preCap=firstCeiling ? (row.stages[row.stages.indexOf(firstCeiling)-1]?.score ?? row.mappedScore) : row.mappedScore;
-    return {path:row.path,call:row.call,originalTier:row.originalTier ?? "NOT_CAPTURED",mappedScore:row.mappedScore ?? "N/A",
-      preCapScore:preCap ?? "N/A",finalScore:v?.score ?? "N/A",applicable:v?.applicable ?? false,
-      changes:row.stages.map(s=>s.stage+": "+(s.score??"N/A")+" ("+s.reason+")").join("\n") || "NONE",
+    return {path:row.path,call:row.call,originalTier:row.originalTier ?? "NOT_CAPTURED",mainPassProvisionalScore:row.call===0?row.mappedScore??"N/A":"",mappedScore:row.call===0?"":row.mappedScore ?? "N/A",
+      preCapScore:row.call===0?"":preCap ?? "N/A",finalScore:v?.score ?? "N/A",applicable:v?.applicable ?? false,
+      changes:(row.call===0?"Main-pass provisional assessment; final score uses recomputed children where applicable.\n":"")+(row.stages.map(s=>s.stage+": "+(s.score??"N/A")+" ("+s.reason+")").join("\n") || "NONE"),
       originalCommentary:row.originalCommentary,finalCommentary:c.calibrationParentSummaries?.[row.path] ?? v?.commentary ?? "",
       acceptedStrengths:JSON.stringify(at(c,row.path)?.acceptedStrengths ?? []),acceptedWeaknesses:JSON.stringify(at(c,row.path)?.acceptedWeaknesses ?? []),
       firstChange:first?.stage ?? "NONE"};
@@ -134,6 +134,8 @@ export function checkMetricEvidence(metric:any, eligible:(e:Evidence)=>boolean=(
   const meaningful=weaknesses.filter(e=>e.impact!=="MINOR");
   if(new Set(weaknesses.filter(e=>e.severity==="MINOR_ISOLATED").map(e=>normalized(e.observation))).size < weaknesses.filter(e=>e.severity==="MINOR_ISOLATED").length) reasons.push("REPEATED_ISOLATED_OBSERVATION_REQUIRES_REVIEW; no recurrence-only penalty");
   if(score<85&&!meaningful.length){result=85;reasons.push("LOW_TIER_WITHOUT_ELIGIBLE_CONSEQUENTIAL_WEAKNESS");}
+  const isolatedNoticeableLocations=new Set(weaknesses.filter(e=>e.impact==="NOTICEABLE"&&e.recurrence==="ISOLATED").map(e=>normalized(e.location)));
+  if(isolatedNoticeableLocations.size>=2&&result>79){result=79;reasons.push("CONSEQUENTIAL_WEAKNESS_NOTICEABLE_DISTINCT_LOCATIONS; ceiling=79");}
   for(const e of weaknesses){
     if(e.severity==="MINOR_ISOLATED"&&(e.recurrence!=="ISOLATED"||e.impact!=="MINOR"))reasons.push("SEVERITY_RECURRENCE_INCONSISTENT; consequence and recurrence assessed separately");
     if(e.severity==="STRUCTURAL"&&e.recurrence!=="THROUGHOUT")reasons.push("STRUCTURAL_RECURRENCE_INCONSISTENT; consequence assessed separately");
@@ -142,16 +144,23 @@ export function checkMetricEvidence(metric:any, eligible:(e:Evidence)=>boolean=(
   }
   return {score:result,reasons,strengths,weaknesses};
 }
-export function applyCalibrationEvidence(c:any,eligible:(e:Evidence)=>boolean=()=>true) {
+function evidenceReviewExplanation(reasons:string[]):string {
+  const notes:string[]=[];
+  if(reasons.some(r=>r.startsWith("HIGH_TIER_WITHOUT")))notes.push("The original high assessment lacked a located, corroborated strength, so it was returned to the nearest supported professional tier.");
+  if(reasons.some(r=>r.startsWith("LOW_TIER_WITHOUT")))notes.push("The original adverse assessment lacked a corroborated weakness with a meaningful musical consequence, so it was returned to a professional tier. The original criticism is not an accepted finding.");
+  if(reasons.some(r=>r.startsWith("CONSEQUENTIAL_WEAKNESS")))notes.push("The final score reflects the musical consequence and recurrence of retained weaknesses, including distinct affected locations where relevant.");
+  return notes.join(" ");
+}
+export function applyCalibrationEvidence(c:any,eligible:(e:Evidence,path:string)=>boolean=()=>true) {
   if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
   for(const row of Object.values(c.calibrationAudit.metrics) as MetricAudit[]){
     if(!row.originalTier||row.path.endsWith(".mudPrevention"))continue;
     const metric=at(c,row.path);
     if(!metric)continue;
-    const result=checkMetricEvidence(metric,eligible);
+    const result=checkMetricEvidence(metric,e=>eligible(e,row.path));
     if(result.score!==null&&result.score!==metric.score){
       metric.score=result.score;
-      metric.commentary=(metric.commentary??"")+" Evidence review: "+result.reasons.join("; ")+".";
+      metric.commentary=(metric.commentary??"")+" Evidence review: "+evidenceReviewExplanation(result.reasons);
       row.stages.push({stage:"SERVER_EVIDENCE",score:result.score,applicable:metric.applicable!==false,reason:result.reasons.join("; ")});
     }else if(result.reasons.length){
       row.stages.push({stage:"SERVER_EVIDENCE",score:result.score,applicable:metric.applicable!==false,reason:result.reasons.join("; ")});
@@ -182,7 +191,7 @@ export function reconcileCalibrationAgreement(c:any):AgreementResult {
       map.set(key,item);
     }
   });
-  const sources=[...map.values()].map(v=>({name:v.name,status:v.contested?"CONTESTED":v.clear.size>=2?"AGREEMENT":"UNCONFIRMED",calls:[...v.clear]}));
+  const sources=[...map.values()].map(v=>({name:v.name,status:v.contested?"CONTESTED":v.clear.size>=2?"MODEL_AGREEMENT":"UNCONFIRMED",calls:[...v.clear]}));
   const first=inputs[0]?.hookPhrase,last=inputs[3]?.hookPhrase;
   const haveBoth=first?.confidence==="CLEAR"&&last?.confidence==="CLEAR"&&present(first.text,300)&&present(last.text,300);
   const agreed=haveBoth&&phraseKey(first.text)!==""&&phraseKey(first.text)===phraseKey(last.text);
@@ -192,15 +201,33 @@ export function applyCalibrationReconciledEvidence(c:any) {
   if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
   const agreement=reconcileCalibrationAgreement(c);
   c.calibrationAudit.agreement=agreement;
-  const allowed=new Set(agreement.sources.filter(x=>x.status==="AGREEMENT").map(x=>normalized(x.name)));
-  const eligible=(e:Evidence)=>e.sourceNames.every(n=>allowed.has(normalized(n)))&&(!e.lyricPhrase||!!agreement.lyricPhrase&&phraseKey(e.lyricPhrase)===phraseKey(agreement.lyricPhrase));
+  const allowed=new Set(agreement.sources.filter(x=>x.status==="MODEL_AGREEMENT").map(x=>normalized(x.name)));
+  // Derive dependencies only from the run's own inventory, not a global keyword list.
+  const inventory=agreement.sources.map(x=>({key:normalized(x.name),pattern:new RegExp("(?<![\\p{L}\\p{N}_])"+normalized(x.name).replace(/[.*+?^$(){}|[\]\\]/g,"\\$&")+"(?![\\p{L}\\p{N}_])","u")}));
+  const lyricDependent=(path:string)=>/\.(?:hookPlacement|syllabicPlacement|poeticBrevity|vocalPocketing|meaningClarity|clicheAvoidance)$/.test(path);
+  const eligible=(e:Evidence,path:string)=>{
+    const prose=[e.observation,e.consequence];
+    const dependencies=new Set(e.sourceNames.map(normalized));
+    for(const source of inventory)if(prose.some(value=>source.pattern.test(normalized(value))))dependencies.add(source.key);
+    const phrases=e.lyricPhrase?[e.lyricPhrase]:[];
+    if(lyricDependent(path))for(const value of prose){
+      // Apostrophes inside words are not quotation delimiters.
+      for(const match of value.matchAll(/"([^"\n]+)"|“([^”\n]+)”|(?<![\p{L}\p{N}])'(.+?)'(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])‘(.+?)’(?![\p{L}\p{N}])/gu)){
+        phrases.push(match[1]??match[2]??match[3]??match[4]);
+      }
+    }
+    return [...dependencies].every(name=>allowed.has(name))&&phrases.every(phrase=>!!agreement.lyricPhrase&&phraseKey(phrase)!==""&&phraseKey(phrase)===phraseKey(agreement.lyricPhrase));
+  };
   applyCalibrationEvidence(c,eligible);
   for(const row of Object.values(c.calibrationAudit.metrics) as MetricAudit[]){
     if(!row.originalTier)continue;
     const metric=at(c,row.path);
     if(!metric)continue;
-    const contested=[...(Array.isArray(metric.strengths)?metric.strengths:[]),...(Array.isArray(metric.weaknesses)?metric.weaknesses:[])].filter(e=>validEvidence(e,false)&&!eligible(e));
-    if(contested.length)metric.commentary=(metric.commentary??"")+" Source/lyric evidence not corroborated across passes; related claims remain uncertain.";
+    const contested=[...(Array.isArray(metric.strengths)?metric.strengths.slice(0,12).filter((e:unknown)=>validEvidence(e,false)):[]),...(Array.isArray(metric.weaknesses)?metric.weaknesses.slice(0,12).filter((e:unknown)=>validEvidence(e,true)):[])].filter((e:Evidence)=>!eligible(e,row.path));
+    if(contested.length){
+      metric.commentary=(metric.commentary??"")+" Source/lyric evidence not corroborated across passes; related claims remain uncertain and are not accepted findings.";
+      row.stages.push({stage:"MODEL_RECONCILIATION",score:numeric(metric.score),applicable:metric.applicable!==false,reason:"SOURCE_OR_LYRIC_DEPENDENCY_NOT_CORROBORATED; excluded evidence="+contested.length});
+    }
   }
 }
 
