@@ -3,7 +3,7 @@ export const CALIBRATION_VERSION = "evidence-calibration-v1";
 type AuditValue = number | null;
 type Stage = { stage: string; score: AuditValue; applicable: boolean; reason: string };
 export type MetricAudit = { path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
-export type CalibrationAudit = { version: typeof CALIBRATION_VERSION; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null> };
+export type CalibrationAudit = { version: typeof CALIBRATION_VERSION; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult };
 const numeric = (x: unknown): AuditValue => typeof x === "number" && Number.isFinite(x) ? x : null;
 const text = (x: unknown) => typeof x === "string" ? x.slice(0, 4000) : "";
 const at = (root: any, path: string) => path.split(".").reduce((v, key) => v?.[key], root);
@@ -153,5 +153,48 @@ export function applyCalibrationEvidence(c:any,eligible:(e:Evidence)=>boolean=()
     }
     metric.acceptedStrengths=result.strengths;
     metric.acceptedWeaknesses=result.weaknesses;
+  }
+}
+
+type SourceObservation = {name:string;confidence:string;decision:string};
+type AgreementResult = { sources: {name:string;status:string;calls:number[]}[]; lyricStatus:string; lyricPhrase:string|null };
+const normalized = (s:string)=>s.trim().toLowerCase().replace(/\s+/g," ");
+const phraseKey = (s:string)=>normalized(s.normalize("NFKC")).replace(/[“”‘’"'.!?;,]/g,"").trim();
+export function calibrationSourceContext(c:any):string {
+  const names=Array.isArray(c?.audibleSources)?c.audibleSources.slice(0,24).map((s:any)=>s?.name).filter((v:unknown)=>present(v,100)):[];
+  return "\nSource reconciliation only: earlier candidate names (not facts): "+JSON.stringify(names)+". Independently listen; return CONFIRM, QUESTION or REJECT per candidate and add genuinely audible alternatives. Do not anchor quality judgments to these candidates. Do not inherit any lyric phrase.";
+}
+export function reconcileCalibrationAgreement(c:any):AgreementResult {
+  const inputs=[c,c?.subMetricsCall1Failed?null:c?.subMetricsCall1,c?.subMetricsCall2Failed?null:c?.subMetricsCall2,c?.subMetricsCall3Failed?null:c?.subMetricsCall3];
+  const map=new Map<string,{name:string;clear:Set<number>;contested:boolean}>();
+  inputs.forEach((input,call)=>{
+    if(!Array.isArray(input?.audibleSources))return;
+    for(const v of input.audibleSources.slice(0,24) as SourceObservation[]){
+      if(!v||!present(v.name,100)||!["CLEAR","PROBABLE","UNCERTAIN"].includes(v.confidence)||!["CONFIRM","QUESTION","REJECT"].includes(v.decision))continue;
+      const key=normalized(v.name),item=map.get(key)??{name:v.name,clear:new Set<number>(),contested:false};
+      if(v.decision!=="CONFIRM")item.contested=true;
+      if(v.decision==="CONFIRM"&&v.confidence==="CLEAR")item.clear.add(call);
+      map.set(key,item);
+    }
+  });
+  const sources=[...map.values()].map(v=>({name:v.name,status:v.contested?"CONTESTED":v.clear.size>=2?"AGREEMENT":"UNCONFIRMED",calls:[...v.clear]}));
+  const first=inputs[0]?.hookPhrase,last=inputs[3]?.hookPhrase;
+  const haveBoth=first?.confidence==="CLEAR"&&last?.confidence==="CLEAR"&&present(first.text,300)&&present(last.text,300);
+  const agreed=haveBoth&&phraseKey(first.text)!==""&&phraseKey(first.text)===phraseKey(last.text);
+  return {sources,lyricStatus:agreed?"MODEL_AGREEMENT":haveBoth?"DISAGREEMENT":"NOT_ESTABLISHED",lyricPhrase:agreed?first.text:null};
+}
+export function applyCalibrationReconciledEvidence(c:any) {
+  if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
+  const agreement=reconcileCalibrationAgreement(c);
+  c.calibrationAudit.agreement=agreement;
+  const allowed=new Set(agreement.sources.filter(x=>x.status==="AGREEMENT").map(x=>normalized(x.name)));
+  const eligible=(e:Evidence)=>e.sourceNames.every(n=>allowed.has(normalized(n)))&&(!e.lyricPhrase||!!agreement.lyricPhrase&&phraseKey(e.lyricPhrase)===phraseKey(agreement.lyricPhrase));
+  applyCalibrationEvidence(c,eligible);
+  for(const row of Object.values(c.calibrationAudit.metrics) as MetricAudit[]){
+    if(!row.originalTier)continue;
+    const metric=at(c,row.path);
+    if(!metric)continue;
+    const contested=[...(Array.isArray(metric.strengths)?metric.strengths:[]),...(Array.isArray(metric.weaknesses)?metric.weaknesses:[])].filter(e=>validEvidence(e,false)&&!eligible(e));
+    if(contested.length)metric.commentary=(metric.commentary??"")+" Source/lyric evidence not corroborated across passes; related claims remain uncertain.";
   }
 }

@@ -1889,6 +1889,11 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
     if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
+    const agreement=critique.calibrationAudit?.agreement;
+    if(agreement){
+      for(const item of agreement.sources)wsCalibration.addRow({path:"Source agreement: "+item.name,changes:item.status+"; clear calls "+item.calls.join(", ")});
+      wsCalibration.addRow({path:"Independent hook phrase agreement",changes:agreement.lyricStatus});
+    }
     const wsEchoNest = workbook.addWorksheet("Echo Nest Scorecard", { views: [{ showGridLines: false }] });
     const wsEngineering = workbook.addWorksheet("Engineering Studio", { views: [{ showGridLines: false }] });
     // Diagnostic-only audit trail. These values are never used for scores or N/A decisions.
