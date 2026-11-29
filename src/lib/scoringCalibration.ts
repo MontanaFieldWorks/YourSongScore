@@ -89,3 +89,69 @@ export function getCalibrationDynamicsCaps(lra: number | undefined, contrast: nu
   return {activeVarietyCap:source==="AURALIS"&&l!==undefined&&l<=3?(l<=2?72:78):null,
     formerLraCap,formerContrastCap,formerModulationCap,formerVarietyCap:formerModulationCap===null?null:Math.min(86,formerModulationCap+7)};
 }
+
+export const NORMAL_CALIBRATION_PROMPT = `Evaluate the actual audible result, not reputation, metadata, genre popularity, complexity, or a target numerical distribution. Conventional execution can be exceptional. Use the following quality tiers directly; no numerical default, target score, or starting score.
+REFERENCE: compelling evidence of reference-quality execution, exceptionally sustained or musically effective.
+EXCEPTIONAL: distinctly exceptional control, craft or musical effectiveness.
+ABOVE_AVERAGE: a demonstrable strength beyond competent execution.
+PROFESSIONAL_HIGH: strong, well-controlled execution.
+PROFESSIONAL: competent, effective execution.
+LIMITED: a meaningful but limited weakness.
+MATERIAL_ISSUE: a substantial weakness compromising the result.
+SEVERE: fundamental or persistent failure.
+Control metrics judge sustained control and musical effectiveness, including conventional, sparse or exposed material. Achievement metrics judge actual creative or musical achievement within the metric definition, not novelty for its own sake. A conventional chord vocabulary may be narrow yet exceptionally effective; distinguish breadth from execution. Genre appropriateness removes an unfair penalty, but neither genre nor a raw measurement establishes quality.
+Decide from evidence before assigning the tier. A high tier needs at least one concrete audible strength with a specific section or time and why it matters; no arbitrary number of difficult passages. A below-professional tier requires a concrete weakness with a meaningful musical consequence. Minor imperfections, even repeated ones, need not preclude excellence. Severity and recurrence are distinct. Acknowledge uncertainty. Do not manufacture weaknesses or conceal them. Never treat density, warmth, narrow stereo, simplicity, vintage sound or intentional rhythmic pocket as defects by themselves.
+For every tiered child return strengths and weaknesses arrays (empty if none established). Each strength has observation, location (section or time), consequence, confidence CLEAR/PROBABLE/UNCERTAIN, sourceNames (exact names independently heard; empty for source-neutral evidence), lyricPhrase (empty unless the observation depends on an actual quoted phrase). Each weakness uses the same fields plus severity MINOR_ISOLATED/NOTICEABLE_LIMITED/RECURRING/STRUCTURAL, recurrence ISOLATED/REPEATED/THROUGHOUT and impact MINOR/NOTICEABLE/MATERIAL/SEVERE. Severity is not determined by repetition alone. Use multiple entries when genuinely distinct locations matter. Commentary must reflect the evidence, without invented processing history or scoring arithmetic. Do not claim isolated instruments, masking or compression settings from stereo measurements. Treat Auralis values as supporting or contrary descriptive evidence, never points. Raw DSP proxies are not isolated-source measurements. Keep all applicability and independent role-audit requirements. Use N/A only when the metric genuinely does not apply, not for a low-quality performance.`;
+export const NORMAL_METRIC_DEFINITIONS: Record<number,string> = {
+  1:`Spectral Match: tonal balance in intended musical context; no measured genre-reference match is established. Dynamic Variety: variation in delivered intensity across sections, not creative tension alone. Aesthetic Design: intentional audible sonic architecture; Palette Cohesion: complementary textures within their musical context, not mere timbral uniformity. Space & Density: intelligibility and musical use of space, including intentional dense arrangements. Mud Prevention: diagnostic only, no validated quality verdict. Midrange Spacing: audible clarity of principal roles, not a flatness threshold. Low-End Division: separation of independently audible percussion and independent sustained bass; if the roles are absent or not established, mark not applicable. Return all existing source role fields; pitched attacks, generic pulses and ostinati are not drums. Sibilance Shaving: actual vocal/spoken consonants only; instrumental tracks are not applicable. Stereo Width: appropriate image, placement and mono compatibility; no universal preferred width. SEO fields are blind and not applicable.`,
+  2:`Artistic Alignment: conviction and coherent creative identity. Atmospheric Depth: effective dimension and depth, not quantity of reverb. Harmonic Intrigue: musical harmonic interest, not complexity alone. Palette Synergy: complementary artistic contributions of audible textures. Interval Memory: memorable melodic contour. Syllabic Placement: effective lyric syllable placement, not applicable without lyrics. Dynamic Modulation: musical expressive movement and tension, not determined by LRA. Climax Trajectory: preparation, impact and resolution in musical context, not automatically the loudest moment. Vocal Pocketing and Poetic Brevity: effective vocal phrasing and lyrical economy; not applicable without the relevant vocal/lyric material. Mood valence, speechiness and acousticness are descriptive numeric continua, not quality tiers.`,
+  3:`Structural Build: effective preparation and pacing. Melodic Tension: effective melodic anticipation and release. Hook Placement: effectiveness of motif or hook placement, not fame or presumed retention. Sectional Contrast: effective differentiation of musical sections. Pitch Accuracy: sustained note targeting and intonation in context; honor expressive inflection. Dynamic Delivery: expressive vocal phrasing and control, not inferred compression. Vocal Layer Fit: only when real backing/doubled/harmony layers are present; solo lead is N/A and return backingVocalLayersPresent honestly. Timeline Grid Cohesion: stable musical pocket, not necessarily mechanical alignment. Transient Punch: audible articulation and impact; crest/LUFS can support but not prove this. Melodic Staging: placement and intelligibility. Instrumental Warmth: musically effective timbral body, not a universal spectral ideal. Meaning Clarity and Cliche Avoidance: actual themes and lyrical craft, N/A without lyrics; do not invent quotes. Chord Dynamics: effective harmonic movement and voice-leading; detected vocabulary is corroborative only. Harmonic Variety: breadth of distinct harmonic vocabulary, not overall craft. Form and Structure: pacing, development and resolution; valid forms include instrumental, through-composed and minimalist works; do not invent verse/chorus labels. Independently return lowEndRoleAudit: identify a specific low-percussion source and separate bass foundation from scratch, with distinct audible cue; if uncertain do not corroborate. Do not infer drums from rhythmic pitched attacks or onset bars. Do not infer electronic genre from sampled orchestral timbres.`
+};
+type Evidence = { observation: string; location: string; consequence: string; confidence: string; sourceNames: string[]; lyricPhrase: string; severity?: string; recurrence?: string; impact?: string };
+const present = (v: unknown, max=800): v is string => typeof v==="string" && v.trim().length>0 && v.length<=max;
+const located = (v: unknown): v is string => present(v,160) && !/^(?:unknown|none|n\/?a|unspecified|somewhere|not established)$/i.test(v.trim());
+function validEvidence(value: unknown, weakness: boolean): value is Evidence {
+  if (!value || typeof value!=="object") return false;
+  const e=value as Evidence;
+  return present(e.observation) && located(e.location) && present(e.consequence) &&
+    ["CLEAR","PROBABLE","UNCERTAIN"].includes(e.confidence) &&
+    Array.isArray(e.sourceNames) && e.sourceNames.length<=12 && e.sourceNames.every(n=>present(n,100)) &&
+    typeof e.lyricPhrase==="string" && e.lyricPhrase.length<=300 &&
+    (!weakness || (["MINOR_ISOLATED","NOTICEABLE_LIMITED","RECURRING","STRUCTURAL"].includes(e.severity??"") &&
+      ["ISOLATED","REPEATED","THROUGHOUT"].includes(e.recurrence??"") &&
+      ["MINOR","NOTICEABLE","MATERIAL","SEVERE"].includes(e.impact??"")));
+}
+export function checkMetricEvidence(metric:any, eligible:(e:Evidence)=>boolean=()=>true) {
+  const score=numeric(metric?.score);
+  if(score===null||metric?.applicable===false||metric?.scoringStatus==="DIAGNOSTIC_ONLY")return {score,reasons:[] as string[],strengths:[] as Evidence[],weaknesses:[] as Evidence[]};
+  const strengths=(Array.isArray(metric.strengths)?metric.strengths.slice(0,12):[]).filter((v:unknown)=>validEvidence(v,false)).filter((e:Evidence)=>e.confidence==="CLEAR"&&eligible(e)) as Evidence[];
+  const weaknesses=(Array.isArray(metric.weaknesses)?metric.weaknesses.slice(0,12):[]).filter((v:unknown)=>validEvidence(v,true)).filter((e:Evidence)=>e.confidence==="CLEAR"&&eligible(e)) as Evidence[];
+  let result=score;const reasons:string[]=[];
+  if(score>=90&&!strengths.length){result=88;reasons.push("HIGH_TIER_WITHOUT_LOCATED_ELIGIBLE_STRENGTH");}
+  const meaningful=weaknesses.filter(e=>e.impact!=="MINOR");
+  if(score<85&&!meaningful.length){result=85;reasons.push("LOW_TIER_WITHOUT_ELIGIBLE_CONSEQUENTIAL_WEAKNESS");}
+  for(const e of weaknesses){
+    if(e.severity==="MINOR_ISOLATED"&&e.recurrence!=="ISOLATED")reasons.push("SEVERITY_RECURRENCE_INCONSISTENT; recurrence alone is not severity");
+    const cap=e.impact==="SEVERE"&&e.recurrence==="THROUGHOUT"?58:e.impact==="MATERIAL"||e.impact==="SEVERE"?71:e.impact==="NOTICEABLE"&&e.recurrence!=="ISOLATED"?79:e.impact==="NOTICEABLE"?88:null;
+    if(cap!==null&&result>cap){result=cap;reasons.push("CONSEQUENTIAL_WEAKNESS_"+e.impact+"_"+e.recurrence+"; ceiling="+cap);}
+  }
+  return {score:result,reasons,strengths,weaknesses};
+}
+export function applyCalibrationEvidence(c:any,eligible:(e:Evidence)=>boolean=()=>true) {
+  if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
+  for(const row of Object.values(c.calibrationAudit.metrics) as MetricAudit[]){
+    if(!row.originalTier||row.path.endsWith(".mudPrevention"))continue;
+    const metric=at(c,row.path);
+    if(!metric)continue;
+    const result=checkMetricEvidence(metric,eligible);
+    if(result.score!==null&&result.score!==metric.score){
+      metric.score=result.score;
+      metric.commentary=(metric.commentary??"")+" Evidence review: "+result.reasons.join("; ")+".";
+      recordCalibrationCap(c,row.path,"SERVER_EVIDENCE",result.reasons.join("; "),result.score);
+    }else if(result.reasons.length){
+      row.stages.push({stage:"SERVER_EVIDENCE",score:result.score,applicable:metric.applicable!==false,reason:result.reasons.join("; ")});
+    }
+    metric.acceptedStrengths=result.strengths;
+    metric.acceptedWeaknesses=result.weaknesses;
+  }
+}
