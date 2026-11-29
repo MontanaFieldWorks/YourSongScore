@@ -9,7 +9,7 @@ import { GoogleGenAI as A2PilotGoogleGenAI } from "@google/genai-a2-pilot";
 import dotenv from "dotenv";
 import { GENRE_MAP } from "./src/data/musicData";
 import { parseAuralisNarrativePacket, formatAuralisNarrativeContext, selectAuralisHybridInputs, computeMixBalanceScore, markMudPreventionDiagnosticOnly, MUD_DIAGNOSTIC_SCORING_VERSION } from "./src/lib/mudPreventionDiagnostic";
-import { initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents } from "./src/lib/scoringCalibration";
+import { initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure } from "./src/lib/scoringCalibration";
 import { captureA2ServerProductionInputs, captureA2ServerMixInputs, captureA2ServerSpectralScore } from "./src/lib/a2ScoringProvenance";
 import { withholdA2RawEvidence, getRestrictedA2RawEvidence } from "./src/lib/a2InternalEvidence";
 import { describeLowEndGateFactors, captureA2OriginalAssertionSnapshot } from "./src/lib/sourceVerificationDiagnostics";
@@ -313,26 +313,12 @@ const tierMetricProperties = {
 };
 
 
-const evidenceProperties = {
-  observation:{type:Type.STRING}, location:{type:Type.STRING}, consequence:{type:Type.STRING},
-  confidence:{type:Type.STRING,enum:["CLEAR","PROBABLE","UNCERTAIN"]},
-  sourceNames:{type:Type.ARRAY,items:{type:Type.STRING}}, lyricPhrase:{type:Type.STRING}
-};
 function normalEvidenceSchema(schema:any,main=false):any {
   const copy=structuredClone(schema);
   const walk=(node:any,key="")=>{
     if(node?.properties?.applicable&&!node.properties.applicable.description){
       const lyricDependent=["syllabicPlacement","poeticBrevity","meaningClarity","clicheAvoidance","lyricalImpact"].includes(key);
       node.properties.applicable.description=lyricDependent?"False if discernible lyrics are absent; assess actual lyrical passages when present.":key==="vocalLayerFit"?"False if no audible backing, doubled or harmony layers exist; check subtle layers first.":"False only if the element measured is genuinely absent; follow the mandatory applicability protocol.";
-    }
-    if(node?.properties?.qualityTier){
-      const required=Object.keys(evidenceProperties);
-      node.properties.strengths={type:Type.ARRAY,items:{type:Type.OBJECT,properties:evidenceProperties,required}};
-      node.properties.weaknesses={type:Type.ARRAY,items:{type:Type.OBJECT,properties:{...evidenceProperties,
-        severity:{type:Type.STRING,enum:["MINOR_ISOLATED","NOTICEABLE_LIMITED","RECURRING","STRUCTURAL"]},
-        recurrence:{type:Type.STRING,enum:["ISOLATED","REPEATED","THROUGHOUT"]},
-        impact:{type:Type.STRING,enum:["MINOR","NOTICEABLE","MATERIAL","SEVERE"]}},required:[...required,"severity","recurrence","impact"]}};
-      node.required=[...(node.required??[]),"strengths","weaknesses"];
     }
     for(const [childKey,child] of Object.entries(node?.properties??{}))walk(child,childKey);
   };
@@ -342,7 +328,7 @@ function normalEvidenceSchema(schema:any,main=false):any {
     decision:{type:Type.STRING,enum:["CONFIRM","QUESTION","REJECT"]}},required:["name","confidence","decision"]}};
   copy.properties.hookPhrase={type:Type.OBJECT,properties:{text:{type:Type.STRING},confidence:{type:Type.STRING,enum:["CLEAR","PROBABLE","UNCERTAIN"]}},required:["text","confidence"]};
   copy.required=[...(copy.required??[]),"audibleSources","hookPhrase"];
-  return copy;
+  return main ? copy : addCompactCalibrationEvidenceSchema(copy);
 }
 function normalEvidenceContext(context:string){
   return context.split("\n").filter(line=>!line.startsWith("CONSISTENCY REQUIREMENT:")&&!line.startsWith("IMPORTANT: when the Production Finish Cross-Check")&&!/^\s*- Measured (?:Timeline Grid Cohesion|Transient Punch|Melodic Staging|Instrumental Warmth|Vocal Dynamics) Score:/.test(line)).map(line=>{
@@ -352,7 +338,7 @@ function normalEvidenceContext(context:string){
 }
 const NORMAL_APPLICABILITY_AND_SAFETY_PROMPT = "\nHANDLING TRACKS WITHOUT VOCALS OR LYRICS - MANDATORY: For a genuine instrumental with no vocals, set applicable=false for pitchAccuracy, dynamicDelivery, vocalLayerFit, syllabicPlacement, vocalPocketing, poeticBrevity, meaningClarity and clicheAvoidance, and set the parent lyricalImpact.applicable and performance.vocalApplicable to false. When vocals exist but discernible lyrics do not, set only lyric-dependent fields (syllabicPlacement, poeticBrevity, meaningClarity, clicheAvoidance and lyricalImpact.applicable) to false; assess actual vocal performance and phrasing where present. An instrumental passage within a track containing vocals or lyrics does not make the whole track instrumental: assess relevant passages. For an inapplicable field provide the required schema fields, a zero score placeholder wherever a numeric score is requested, and commentary explaining absence; a required tier is a placeholder only and must not be interpreted as quality. Never reward absence or penalize the missing element. Instrumental performance and staging remain applicable regardless of vocals.\nELEMENT-LEVEL ABSENCE - MANDATORY: Sibilance Shaving is vocal/spoken consonant control only; if no such source exists mark N/A, not excellent. Vocal Layer Fit is N/A for a genuinely solo lead without doubling, harmony or stacked layers; carefully check for subtle or section-specific layers before declaring absence. If present, assess actual interaction. Low-End Division is applicable only if a specifically identifiable CLEAR kick/drum-like low percussion role and separate independent sustained bass foundation are audible; return all existing role, source, cue and certainty fields. Pitched attacks, generic pulses and shared low register are not independent percussion and bass. Do not invent sources; if either role is absent or uncertain mark N/A.\nPARENT-SCORE COMPUTATION: Exclude inapplicable placeholders and reweight remaining applicable children using existing weights. If vocalLayerFit is N/A but lead vocals exist, vocalApplicable stays true and vocalScore reflects only pitchAccuracy and dynamicDelivery. Melodic hooks use intervalMemory when syllabicPlacement is N/A; songwriting density uses the remaining applicable child, or is not applicable if neither applies. Do not fabricate scores for absent elements.\nFIELD DEFINITION - pitchAccuracy (part of vocalTrackingSubs): judges genuine pitch drift and intonation stability ONLY - do not confuse this with vocal timbre. A raspy, gritty, distorted, or aggressive vocal delivery (common in rock, punk, blues, and similar genres) can create the AUDITORY IMPRESSION of pitch instability due to the vocal's harmonic complexity and grain, without the singer actually being off-pitch. Before assigning an adverse tier, confirm the note is genuinely landing on the wrong pitch relative to the underlying harmony - not simply that the vocal has a rough, unpolished, or grainy tonal quality. A technically in-tune singer with a naturally raspy or aggressive voice can demonstrate excellent control; reserve adverse assessments for cases where the actual pitch center is audibly wrong, not merely where the vocal timbre sounds \"imperfect\" or \"raw.\" ADDITIONALLY: if real Detected Melody/Pitch Data is provided in the context above, use it as supporting evidence, keeping in mind the caveat that it reflects the dominant mix pitch generally, not confirmed-isolated vocal - weight your own listening impression more heavily than this data specifically for pitchAccuracy, unlike chordDynamics and melody where the detected data should be primary.\nCRITICAL - LYRIC TRANSCRIPTION HONESTY (applies to meaningClarity, clicheAvoidance, and hookPlacement): If your commentary quotes specific lyric lines as evidence, you must be genuinely highly confident that transcription is accurate to what is actually sung. Never invent or reconstruct a plausible-sounding lyric and present it as a real quote - this is a serious factual error. If you are not certain of the exact words, describe the theme, imagery, or emotional content instead of quoting a specific line.\n";
 function normalSubmetricPrompt(call:number){
-  return "Independent blind audio analysis. Return exactly the requested schema. Do not use artist/title recognition, prior parent judgments or fame. Do not infer processing techniques or quote uncertain lyrics. "+NORMAL_CALIBRATION_PROMPT+"\n"+NORMAL_METRIC_DEFINITIONS[call]+NORMAL_APPLICABILITY_AND_SAFETY_PROMPT+SOURCE_AGREEMENT_PROMPT;
+  return "Independent blind audio analysis. Return exactly the requested schema. Do not use artist/title recognition, prior parent judgments or fame. Do not infer processing techniques or quote uncertain lyrics. "+NORMAL_CALIBRATION_PROMPT+"\n"+NORMAL_METRIC_DEFINITIONS[call]+NORMAL_APPLICABILITY_AND_SAFETY_PROMPT+SOURCE_AGREEMENT_PROMPT+compactCalibrationEvidencePrompt(call===1?SUBMETRICS_SCHEMA_1:call===2?SUBMETRICS_SCHEMA_2:SUBMETRICS_SCHEMA_3);
 }
 const SOURCE_AGREEMENT_PROMPT = " Independently list audibleSources (name, confidence, decision CONFIRM/QUESTION/REJECT). The main pass uses CONFIRM for observations; other passes may question or reject earlier candidates or add new candidates. For hookPhrase return the independently heard short hook text and confidence, or empty text if uncertain/no lyrics. Do not quote lyrics in public commentary; discuss theme instead. When a strength or weakness depends on a specific source or lyric, populate sourceNames or lyricPhrase rather than omitting the dependency. Model agreement is not ground truth.";
 const NORMAL_MAIN_PROMPT = `Provide a constructive professional music critique from the supplied audio and evidence, respecting the provided genre taxonomy and valid metadata. Classify vocal and lyric applicability accurately; distinguish a genuinely instrumental piece from an instrumental passage. Use genre-neutral assessment and source-neutral roles when exact identities are uncertain. Do not infer original/cover, fame, commercial success, specific production methods or search rankings from audio. Return all required schema fields. Parent numeric assessments are provisional when child assessments will be available. Keep recommendations conditional on audible findings and never invent specific EQ settings, processing or faults. Describe actual musical form rather than imposing pop labels. Do not use artist recognition as evidence. `+NORMAL_CALIBRATION_PROMPT+NORMAL_APPLICABILITY_AND_SAFETY_PROMPT+SOURCE_AGREEMENT_PROMPT;
@@ -694,7 +680,7 @@ IMPORTANT SPECTROGRAM INTERPRETATION RULE: Strong brightness in the low and lowe
     },
   });
 
-  const parsed = JSON.parse(response.text);
+  const parsed = isA2PilotRequest() ? JSON.parse(response.text) : decodeCompactCalibrationResponse(response,SUBMETRICS_SCHEMA_1);
   return applyDeterministicProductionTierScores(parsed);
 }
 
@@ -954,7 +940,7 @@ Listen to the actual audio again and generate specific, evidence-based scores, f
     },
   });
 
-  const parsed = JSON.parse(response.text);
+  const parsed = isA2PilotRequest() ? JSON.parse(response.text) : decodeCompactCalibrationResponse(response,SUBMETRICS_SCHEMA_2);
   return applyDeterministicHeadlineTierScoresCall2(parsed);
 }
 
@@ -1197,7 +1183,7 @@ Listen to the actual audio again and generate specific, evidence-based scores an
     },
   });
 
-  const parsed = JSON.parse(response.text);
+  const parsed = isA2PilotRequest() ? JSON.parse(response.text) : decodeCompactCalibrationResponse(response,SUBMETRICS_SCHEMA_3);
   return applyDeterministicHeadlineTierScoresCall3(parsed);
 }
 
@@ -2561,6 +2547,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       if (isA2PilotRequest() || isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 1] Sub-Metrics Call 1 failed, continuing without it:", subErr.message || subErr);
       parsedCritique.subMetricsCall1Failed = true;
+            recordCalibrationCallFailure(parsedCritique,1,subErr,isGeminiTransient(subErr));
     }
 
     let inferredChordSummary: string | undefined = undefined;
@@ -2599,6 +2586,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       if (isA2PilotRequest() || isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 2] Sub-Metrics Call 2 failed, continuing without it:", subErr.message || subErr);
       parsedCritique.subMetricsCall2Failed = true;
+            recordCalibrationCallFailure(parsedCritique,2,subErr,isGeminiTransient(subErr));
     }
 
     try {
@@ -2625,6 +2613,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       if (isA2PilotRequest() || isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 3] Sub-Metrics Call 3 failed, continuing without it:", subErr.message || subErr);
       parsedCritique.subMetricsCall3Failed = true;
+            recordCalibrationCallFailure(parsedCritique,3,subErr,isGeminiTransient(subErr));
     }
 
     validateGenrePair(parsedCritique);
@@ -2863,6 +2852,7 @@ app.post("/api/critique-url", async (req, res) => {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 1] Failed (URL route), continuing without it:", subErr.message || subErr);
       parsedCritique.subMetricsCall1Failed = true;
+            recordCalibrationCallFailure(parsedCritique,1,subErr,isGeminiTransient(subErr));
     }
 
     let inferredChordSummary: string | undefined = undefined;
@@ -2892,6 +2882,7 @@ app.post("/api/critique-url", async (req, res) => {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 2] Failed (URL route), continuing without it:", subErr.message || subErr);
       parsedCritique.subMetricsCall2Failed = true;
+            recordCalibrationCallFailure(parsedCritique,2,subErr,isGeminiTransient(subErr));
     }
 
     try {
@@ -2917,6 +2908,7 @@ app.post("/api/critique-url", async (req, res) => {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 3] Failed (URL route), continuing without it:", subErr.message || subErr);
       parsedCritique.subMetricsCall3Failed = true;
+            recordCalibrationCallFailure(parsedCritique,3,subErr,isGeminiTransient(subErr));
     }
 
     validateGenrePair(parsedCritique);
@@ -3066,6 +3058,7 @@ app.post("/api/critique-spotify", async (req, res) => {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 1] Failed (Spotify route), continuing without it:", subErr.message || subErr);
       critique.subMetricsCall1Failed = true;
+            recordCalibrationCallFailure(critique,1,subErr,isGeminiTransient(subErr));
     }
 
     let inferredChordSummary: string | undefined = undefined;
@@ -3094,6 +3087,7 @@ app.post("/api/critique-spotify", async (req, res) => {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 2] Failed (Spotify route), continuing without it:", subErr.message || subErr);
       critique.subMetricsCall2Failed = true;
+            recordCalibrationCallFailure(critique,2,subErr,isGeminiTransient(subErr));
     }
 
     try {
@@ -3106,6 +3100,7 @@ app.post("/api/critique-spotify", async (req, res) => {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
       console.error("[Call 3] Failed (Spotify route), continuing without it:", subErr.message || subErr);
       critique.subMetricsCall3Failed = true;
+            recordCalibrationCallFailure(critique,3,subErr,isGeminiTransient(subErr));
     }
 
     validateGenrePair(critique);

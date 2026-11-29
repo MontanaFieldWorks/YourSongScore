@@ -5,7 +5,7 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
-import { getCalibrationAuditRows, getCalibrationDistribution } from "../lib/scoringCalibration";
+import { getCalibrationAuditRows, getCalibrationDistribution, calibrationFallbackWarning } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
@@ -1888,6 +1888,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     const calibrationRows=getCalibrationAuditRows(critique);
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
+    for(const [call,failure] of Object.entries(critique.calibrationAudit?.callFailures ?? {})) if(failure) wsCalibration.addRow({path:"Failed detailed analysis",call:Number(call),changes:failure.kind+"; HTTP "+(failure.status??"unknown")});
     if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
     for(const [score,count] of Object.entries(getCalibrationDistribution(critique))) wsCalibration.addRow({path:"Unique tiered judgment distribution: "+score,changes:String(count)});
     const agreement=critique.calibrationAudit?.agreement;
@@ -2878,25 +2879,12 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   };
 
   const getFallbackWarning = (critiqueData: any, id: string): string => {
-    if (id === "readiness") {
-      if (critiqueData?.subMetricsCall1Failed || critiqueData?.subMetricsCall3Failed) {
-        return "⚠️ LIVE ANALYSIS TEMPORARILY UNAVAILABLE (AI service was busy) - this is a fallback estimate, not fresh analysis. Please re-run this song. — ";
-      }
-      return "";
-    }
-    const isCall1Field = Object.prototype.hasOwnProperty.call(CALL1_FIELD_MAP, id);
-    const isCall2Field = Object.prototype.hasOwnProperty.call(CALL2_FIELD_MAP, id);
-    const isCall3Field = Object.prototype.hasOwnProperty.call(CALL3_FIELD_MAP, id);
-    if (isCall1Field && critiqueData?.subMetricsCall1Failed) {
-      return "⚠️ LIVE ANALYSIS TEMPORARILY UNAVAILABLE (AI service was busy) - this is a fallback estimate, not fresh analysis. Please re-run this song. — ";
-    }
-    if (isCall2Field && critiqueData?.subMetricsCall2Failed) {
-      return "⚠️ LIVE ANALYSIS TEMPORARILY UNAVAILABLE (AI service was busy) - this is a fallback estimate, not fresh analysis. Please re-run this song. — ";
-    }
-    if (isCall3Field && critiqueData?.subMetricsCall3Failed) {
-      return "⚠️ LIVE ANALYSIS TEMPORARILY UNAVAILABLE (AI service was busy) - this is a fallback estimate, not fresh analysis. Please re-run this song. — ";
-    }
-    return "";
+    if (id === "readiness") return calibrationFallbackWarning(critiqueData,[1,3]);
+    const calls:number[]=[];
+    if(Object.prototype.hasOwnProperty.call(CALL1_FIELD_MAP,id))calls.push(1);
+    if(Object.prototype.hasOwnProperty.call(CALL2_FIELD_MAP,id))calls.push(2);
+    if(Object.prototype.hasOwnProperty.call(CALL3_FIELD_MAP,id))calls.push(3);
+    return calibrationFallbackWarning(critiqueData,calls);
   };
 
   const getSubScore = (parentScore: number, index: number, total: number, metricId?: string): number => {
