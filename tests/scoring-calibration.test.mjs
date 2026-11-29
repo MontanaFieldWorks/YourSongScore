@@ -138,10 +138,18 @@ test("B1 normal prompts retain applicability, timbre and lyric safety; R3/R4 exp
  assert.match(d,/not acoustic verification/);
 });
 
-test("provider transport uses one string regardless of tier count; legacy schema unchanged",()=>{
- const node={type:"OBJECT",properties:{qualityTier:{type:"STRING",enum:["PROFESSIONAL","EXCEPTIONAL"]},commentary:{type:"STRING"},applicable:{type:"BOOLEAN"}},required:["qualityTier","commentary","applicable"]};
- for(const count of [12,10,16]){
-  const legacy={type:"OBJECT",properties:Object.fromEntries(Array.from({length:count},(_,i)=>["metric"+i,structuredClone(node)])),required:Array.from({length:count},(_,i)=>"metric"+i)};
+test("actual three provider schemas add one evidence string and preserve the legacy tier and role fields",async()=>{
+ const {runInNewContext}=await import("node:vm");
+ const source=await readFile("server.ts","utf8");
+ const block=(name)=>{const start=source.indexOf("const "+name+" ="),end=source.indexOf("\n};",start)+3;assert.ok(start>=0&&end>start);return source.slice(start,end);};
+ const tiers=source.match(/const PRODUCTION_QUALITY_TIER_VALUES(?:\s*:[^=\n]+)?\s*=\s*\[[\s\S]*?\];/);
+ assert.ok(tiers);
+ const preamble=tiers[0]+"\n"+block("tierMetricProperties");
+ const Type=Object.fromEntries(["OBJECT","STRING","INTEGER","BOOLEAN","ARRAY","NUMBER"].map(v=>[v,v]));
+ for(const [call,count] of [[1,10],[2,10],[3,16]]){
+  const name="SUBMETRICS_SCHEMA_"+call;
+  const raw=runInNewContext(preamble+"\n"+block(name)+"\nJSON.stringify("+name+")",{Type});
+  const legacy=JSON.parse(raw);
   const frozen=JSON.stringify(legacy);
   const compact=addCompactCalibrationEvidenceSchema(structuredClone(legacy));
   assert.equal(JSON.stringify(legacy),frozen);
