@@ -77,3 +77,15 @@ export function getCalibrationAuditRows(c: any) {
       firstChange:first?.stage ?? "NONE"};
   });
 }
+
+// Provisional beta policy: LRA describes delivered loudness movement, not musical tension.
+export function getCalibrationDynamicsCaps(lra: number | undefined, contrast: number | undefined, source: string) {
+  const l = typeof lra === "number" && Number.isFinite(lra) ? lra : undefined;
+  const c = typeof contrast === "number" && Number.isFinite(contrast) ? contrast : undefined;
+  const formerLraCap = l === undefined ? null : l<=2?72:l<=3?78:l<=4?82:l<=6?86:null;
+  const formerContrastCap = c === undefined ? null : c<=.5?65:c<=2?Math.round(65+(c-.5)/1.5*15):c<=4?Math.round(80+(c-2)/2*5):null;
+  const formerCaps=[formerLraCap,formerContrastCap].filter((v):v is number=>v!==null);
+  const formerModulationCap=formerCaps.length?Math.min(...formerCaps):null;
+  return {activeVarietyCap:source==="AURALIS"&&l!==undefined&&l<=3?(l<=2?72:78):null,
+    formerLraCap,formerContrastCap,formerModulationCap,formerVarietyCap:formerModulationCap===null?null:Math.min(86,formerModulationCap+7)};
+}

@@ -14,7 +14,7 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 // Recording-specific scoring authorization has been retired from production.
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
-import { captureCalibrationStage, recordCalibrationCap } from "./lib/scoringCalibration";
+import { captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -598,8 +598,14 @@ export default function App() {
     })();
 
     const caps = [dynamicRangeCap, lraCap].filter((v): v is number => typeof v === "number");
-    const modulationCap = caps.length > 0 ? Math.min(...caps) : null;
-    const varietyCap = modulationCap !== null ? Math.min(86, modulationCap + 7) : null;
+    const formerModulationCap = caps.length > 0 ? Math.min(...caps) : null;
+    const calibrationDynamics = getCalibrationDynamicsCaps(measuredLra,measuredDynamicRange,selected.loudnessRangeLu.source);
+    const revised = !!critique.calibrationAudit;
+    const modulationCap = revised ? null : formerModulationCap;
+    const varietyCap = revised ? calibrationDynamics.activeVarietyCap : modulationCap !== null ? Math.min(86, modulationCap + 7) : null;
+    if(critique.calibrationAudit) Object.assign(critique.calibrationAudit.hypotheticalCaps,{
+      formerLraCeiling:calibrationDynamics.formerLraCap,formerLegacyContrastCeiling:calibrationDynamics.formerContrastCap,
+      formerModulationCeiling:calibrationDynamics.formerModulationCap,formerVarietyCeiling:calibrationDynamics.formerVarietyCap});
 
     const call1 = critique.subMetricsCall1;
     const call2 = critique.subMetricsCall2;
@@ -610,7 +616,7 @@ export default function App() {
       if (typeof metric.score === "number" && metric.score > modulationCap) {
         metric.score = modulationCap;
       recordCalibrationCap(critique,"subMetricsCall2.acousticTension.dynamicModulation","BROWSER","DYNAMICS_MODULATION",modulationCap);
-        metric.commentary =
+        metric.commentary = (metric.commentary ?? "") + "\n" +
           `Existing dynamics guardrail: ${finite(measuredDynamicRange) ? "legacy sustained loud/quiet contrast " + measuredDynamicRange.toFixed(1) + " dB" : "sustained contrast unavailable"}` +
           `${finite(measuredLra) ? "; " + (selected.loudnessRangeLu.source==="AURALIS"?"Auralis gated":"legacy estimated") + " LRA " + measuredLra.toFixed(1) + " LU" : "; LRA unavailable"}. This limits the score under the existing policy; it does not establish the musical effect or processing history.`;
       }
@@ -621,7 +627,7 @@ export default function App() {
       if (typeof metric.score === "number" && metric.score > varietyCap) {
         metric.score = varietyCap;
       recordCalibrationCap(critique,"subMetricsCall1.dynamicVariety","BROWSER","DYNAMICS_VARIETY",varietyCap);
-        metric.commentary =
+        metric.commentary = (metric.commentary ?? "") + "\n" +
           `Existing dynamics guardrail: ${finite(measuredDynamicRange) ? "legacy sustained loud/quiet contrast " + measuredDynamicRange.toFixed(1) + " dB" : "sustained contrast unavailable"}` +
           `${finite(measuredLra) ? "; " + (selected.loudnessRangeLu.source==="AURALIS"?"Auralis gated":"legacy estimated") + " LRA " + measuredLra.toFixed(1) + " LU" : "; LRA unavailable"}. This is a score-policy ceiling, not a verdict on the arrangement.`;
       }
@@ -666,7 +672,7 @@ export default function App() {
     if (midrangeCap !== null && call1?.midrangeSpacing && typeof call1.midrangeSpacing.score === "number" && call1.midrangeSpacing.score > midrangeCap) {
       call1.midrangeSpacing.score = midrangeCap;
       recordCalibrationCap(critique,"subMetricsCall1.midrangeSpacing","BROWSER","LEGACY_MIDRANGE_FLATNESS",midrangeCap);
-      call1.midrangeSpacing.commentary =
+      call1.midrangeSpacing.commentary = (call1.midrangeSpacing.commentary ?? "") + "\n" +
         `Existing midrange spacing ceiling: legacy midrange flatness ${finite(midrangeFlatness) ? midrangeFlatness.toFixed(3) : "N/A"}` +
         `; this is a legacy spectral-flatness guardrail, not a measurement of instrument separation.`;
       appliedMixCaps.push(`Midrange Spacing ≤ ${midrangeCap}`);
@@ -794,7 +800,7 @@ export default function App() {
     ) {
       call3.instrumentalStagingSubs.transientPunch.score = transientPunchCap;
       recordCalibrationCap(critique,"subMetricsCall3.instrumentalStagingSubs.transientPunch","BROWSER","PEAK_DENSITY",transientPunchCap);
-      call3.instrumentalStagingSubs.transientPunch.commentary =
+      call3.instrumentalStagingSubs.transientPunch.commentary = (call3.instrumentalStagingSubs.transientPunch.commentary ?? "") + "\n" +
         `Existing peak-density score guardrail: sample peak minus loudness ${finite(measuredPlr) ? measuredPlr.toFixed(1) : "N/A"} dB; ${selected.loudnessRangeLu.source==="AURALIS"?"Auralis gated":"legacy estimated"} LRA ${finite(measuredLra) ? measuredLra.toFixed(1) : "N/A"} LU. These values do not establish clipping, limiter settings or audible transient damage; confirm by listening.`;
     }
 
@@ -818,6 +824,10 @@ export default function App() {
       }
     }
 
+    if (critique.calibrationAudit) {
+      critique.calibrationAudit.hypotheticalCaps.formerDynamicFinishPenalty=dynamicFinishPenalty;
+      dynamicFinishPenalty=0;
+    }
     const technicalFinishPenalty = Math.max(dynamicFinishPenalty, brickwallFinishPenalty);
 
     if (critique.productionFinishEvidence) {
@@ -871,25 +881,25 @@ export default function App() {
     if (call1?.aestheticDesign && typeof call1.aestheticDesign.score === "number" && call1.aestheticDesign.score > ceiling) {
       call1.aestheticDesign.score = ceiling;
       recordCalibrationCap(critique,"subMetricsCall1.aestheticDesign","BROWSER","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",ceiling);
-      call1.aestheticDesign.commentary =
+      call1.aestheticDesign.commentary = (call1.aestheticDesign.commentary ?? "") + "\n" +
         `The creative direction may still be coherent, but the delivered audio shows a multi-signal production-finish outlier pattern that materially limits how fully that design is realized in the master. ${summary}`;
     }
     if (call1?.spaceAndDensity && typeof call1.spaceAndDensity.score === "number" && call1.spaceAndDensity.score > spaceDensityCeiling) {
       call1.spaceAndDensity.score = spaceDensityCeiling;
       recordCalibrationCap(critique,"subMetricsCall1.spaceAndDensity","BROWSER","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",spaceDensityCeiling);
-      call1.spaceAndDensity.commentary =
+      call1.spaceAndDensity.commentary = (call1.spaceAndDensity.commentary ?? "") + "\n" +
         `The arrangement may retain usable separation, but the delivered spectrum is too uneven to support a 90+ space-and-density result. Extreme finish outliers indicate that apparent openness is not translating as balanced, reference-level spectral occupancy. ${summary}`;
     }
     if (call1?.paletteCohesion && typeof call1.paletteCohesion.score === "number" && call1.paletteCohesion.score > paletteCohesionCeiling) {
       call1.paletteCohesion.score = paletteCohesionCeiling;
       recordCalibrationCap(critique,"subMetricsCall1.paletteCohesion","BROWSER","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",paletteCohesionCeiling);
-      call1.paletteCohesion.commentary =
+      call1.paletteCohesion.commentary = (call1.paletteCohesion.commentary ?? "") + "\n" +
         `A consistent timbral character can still be present, but consistency alone is not proof of exceptional palette craft. The severe production-finish outlier pattern prevents a top-band cohesion score for the delivered master. ${summary}`;
     }
     if (call1?.spectralMatch && typeof call1.spectralMatch.score === "number" && call1.spectralMatch.score > ceiling) {
       call1.spectralMatch.score = ceiling;
       recordCalibrationCap(critique,"subMetricsCall1.spectralMatch","BROWSER","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",ceiling);
-      call1.spectralMatch.commentary =
+      call1.spectralMatch.commentary = (call1.spectralMatch.commentary ?? "") + "\n" +
         `Multiple independent spectral/mastering outliers prevent a top-tier spectral-match rating. ${summary}`;
     }
     if (critique.scores && typeof critique.scores.overallProduction === "number") {
@@ -897,7 +907,7 @@ export default function App() {
     }
     if (critique.mixQuality && typeof critique.mixQuality.score === "number") {
       critique.mixQuality.score = Math.min(critique.mixQuality.score, ceiling);
-      critique.mixQuality.dominanceIssues =
+      critique.mixQuality.dominanceIssues = (critique.mixQuality.dominanceIssues ?? "") + "\n" +
         `Objective production-finish cross-check constrains the final Mix Balance rating. ${summary}`;
     }
     captureA2AfterClient(critique, { midrangeCap, spaceDensityCeiling });

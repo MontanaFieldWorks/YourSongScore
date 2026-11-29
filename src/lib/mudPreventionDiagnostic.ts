@@ -1603,7 +1603,7 @@ export function getAuralisBetaAuditReportRows(critique:unknown):AuralisBetaExcel
     "VALIDATED_ENGINEERING_EVIDENCE","EVIDENCE_VALIDATION_FAILED",
     "WORKER_UNAVAILABLE","WORKER_FAILED","CANCELLED","NOT_STARTED"]));
   add("Execution","Worker failure code",getAuralisWorkerFailureCodeForReport(e)??missing);
-  add("Execution","Scoring impact",code(e?.scoringImpact,["NONE"]));
+  add("Execution","Worker scoring impact (separate from hybrid guardrails)",code(e?.scoringImpact,["NONE"]));
   add("Engineering","Adapter version",code(g?.schemaVersion,[AURALIS_ENGINEERING_ADAPTER_VERSION]));
   add("Engineering","60-250 Hz / 500-20000 Hz (dB)",number(g?.metrics?.lowToUpperDb));
   add("Engineering","Stereo evidence",code(g?.metrics?.stereoEvidenceStatus,["MEASURED_NOT_GRADED"]));
