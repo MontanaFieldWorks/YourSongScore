@@ -594,7 +594,7 @@ test("malformed or attacker-injected snapshot strings fail closed to NOT_CAPTURE
 test("static integration guard proves pre-reconciliation capture stays on A2 upload route only", async()=>{
   const server=await readFile("server.ts","utf8");
   assert.match(server,/import \{ describeLowEndGateFactors, captureA2OriginalAssertionSnapshot \}/);
-  const inserted=/if \(isA2PilotRequest\(\)\) \{\s*parsedCritique\.a2OriginalAssertionSnapshot = captureA2OriginalAssertionSnapshot\(parsedCritique\);\s*\}\s*reconcileParentScores\(parsedCritique\);/g;
+  const inserted=/if \(isA2PilotRequest\(\)\) \{\s*parsedCritique\.a2OriginalAssertionSnapshot = captureA2OriginalAssertionSnapshot\(parsedCritique\);\s*\} else \{\s*applyCalibrationReconciledEvidence\(parsedCritique\);\s*\}\s*reconcileParentScores\(parsedCritique\);/g;
   assert.equal([...server.matchAll(inserted)].length,1);
   assert.ok(server.indexOf("captureA2OriginalAssertionSnapshot(parsedCritique)")<
     server.indexOf("reconcileParentScores(parsedCritique)"));
@@ -6763,7 +6763,7 @@ test("Auralis numeric-only narrative context rejects stale, malformed and inject
   assert.match(app,/queuedEvidenceFile===cachedFile && narrativeEvidence\?\.narrativePacket/);
   assert.match(server,/!isA2PilotRequest\(\) && \/\\.mp3\$\/i\.test\(req.file.originalname\)/);
   assert.match(server,/userInstruction \+ auralisContext/);
-  assert.equal((server.match(/text: contextSummary \+ auralisContext/g)||[]).length,4);
+  assert.equal((server.match(/text: \(isA2PilotRequest\(\) \? contextSummary : normalEvidenceContext\(contextSummary\)\+calibrationSourceContext\(parsedCritique\)\) \+ auralisContext/g)||[]).length,4);
   assert.match(server,/formatAuralisNarrativeContext\(critiqueContext.auralisNarrativeMeasurements,true\)/);
   assert.match(server,/isA2PilotRequest\(\)\?bandEnergies:undefined/);
 });

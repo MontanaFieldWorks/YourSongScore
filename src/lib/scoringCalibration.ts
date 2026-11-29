@@ -75,7 +75,8 @@ export function getCalibrationAuditRows(c: any) {
     return {path:row.path,call:row.call,originalTier:row.originalTier ?? "NOT_CAPTURED",mappedScore:row.mappedScore ?? "N/A",
       preCapScore:preCap ?? "N/A",finalScore:v?.score ?? "N/A",applicable:v?.applicable ?? false,
       changes:row.stages.map(s=>s.stage+": "+(s.score??"N/A")+" ("+s.reason+")").join("\n") || "NONE",
-      originalCommentary:row.originalCommentary,finalCommentary:v?.commentary ?? "",
+      originalCommentary:row.originalCommentary,finalCommentary:c.calibrationParentSummaries?.[row.path] ?? v?.commentary ?? "",
+      acceptedStrengths:JSON.stringify(at(c,row.path)?.acceptedStrengths ?? []),acceptedWeaknesses:JSON.stringify(at(c,row.path)?.acceptedWeaknesses ?? []),
       firstChange:first?.stage ?? "NONE"};
   });
 }
@@ -111,7 +112,7 @@ export const NORMAL_METRIC_DEFINITIONS: Record<number,string> = {
 };
 type Evidence = { observation: string; location: string; consequence: string; confidence: string; sourceNames: string[]; lyricPhrase: string; severity?: string; recurrence?: string; impact?: string };
 const present = (v: unknown, max=800): v is string => typeof v==="string" && v.trim().length>0 && v.length<=max;
-const located = (v: unknown): v is string => present(v,160) && !/^(?:unknown|none|n\/?a|unspecified|somewhere|not established)$/i.test(v.trim());
+const located = (v: unknown): v is string => present(v,160) && !/^(?:unknown|none|n\/?a|unspecified|somewhere|not established|not applicable|this song|the track|the recording|various|multiple sections)$/i.test(v.trim());
 function validEvidence(value: unknown, weakness: boolean): value is Evidence {
   if (!value || typeof value!=="object") return false;
   const e=value as Evidence;
@@ -131,9 +132,11 @@ export function checkMetricEvidence(metric:any, eligible:(e:Evidence)=>boolean=(
   let result=score;const reasons:string[]=[];
   if(score>=90&&!strengths.length){result=88;reasons.push("HIGH_TIER_WITHOUT_LOCATED_ELIGIBLE_STRENGTH");}
   const meaningful=weaknesses.filter(e=>e.impact!=="MINOR");
+  if(new Set(weaknesses.filter(e=>e.severity==="MINOR_ISOLATED").map(e=>normalized(e.observation))).size < weaknesses.filter(e=>e.severity==="MINOR_ISOLATED").length) reasons.push("REPEATED_ISOLATED_OBSERVATION_REQUIRES_REVIEW; no recurrence-only penalty");
   if(score<85&&!meaningful.length){result=85;reasons.push("LOW_TIER_WITHOUT_ELIGIBLE_CONSEQUENTIAL_WEAKNESS");}
   for(const e of weaknesses){
-    if(e.severity==="MINOR_ISOLATED"&&e.recurrence!=="ISOLATED")reasons.push("SEVERITY_RECURRENCE_INCONSISTENT; recurrence alone is not severity");
+    if(e.severity==="MINOR_ISOLATED"&&(e.recurrence!=="ISOLATED"||e.impact!=="MINOR"))reasons.push("SEVERITY_RECURRENCE_INCONSISTENT; consequence and recurrence assessed separately");
+    if(e.severity==="STRUCTURAL"&&e.recurrence!=="THROUGHOUT")reasons.push("STRUCTURAL_RECURRENCE_INCONSISTENT; consequence assessed separately");
     const cap=e.impact==="SEVERE"&&e.recurrence==="THROUGHOUT"?58:e.impact==="MATERIAL"||e.impact==="SEVERE"?71:e.impact==="NOTICEABLE"&&e.recurrence!=="ISOLATED"?79:e.impact==="NOTICEABLE"?88:null;
     if(cap!==null&&result>cap){result=cap;reasons.push("CONSEQUENTIAL_WEAKNESS_"+e.impact+"_"+e.recurrence+"; ceiling="+cap);}
   }
