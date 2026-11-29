@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { initializeCalibrationAudit,captureCalibrationCall,captureCalibrationStage,recordCalibrationCap,getCalibrationAuditRows,getCalibrationDynamicsCaps,checkMetricEvidence,reconcileCalibrationAgreement,applyCalibrationReconciledEvidence,summarizeCalibrationParents,getCalibrationDistribution,NORMAL_CALIBRATION_PROMPT } from "../src/lib/scoringCalibration.ts";
+import { initializeCalibrationAudit,captureCalibrationCall,captureCalibrationStage,recordCalibrationCap,getCalibrationAuditRows,getCalibrationDynamicsCaps,checkMetricEvidence,reconcileCalibrationAgreement,applyCalibrationReconciledEvidence,summarizeCalibrationParents,getCalibrationDistribution,NORMAL_CALIBRATION_PROMPT,calibrationTierPaths,addCompactCalibrationEvidenceSchema,compactCalibrationEvidencePrompt,decodeCompactCalibrationResponse,classifyCalibrationCallFailure,recordCalibrationCallFailure,calibrationFallbackWarning } from "../src/lib/scoringCalibration.ts";
 const strength={observation:"Stable lead contour through exposed sustained notes",location:"opening statement",consequence:"Intonation supports melodic resolution",confidence:"CLEAR",sourceNames:[],lyricPhrase:""};
 const weakness={...strength,observation:"Pitch drifts briefly",consequence:"Minor isolated instability",severity:"MINOR_ISOLATED",recurrence:"ISOLATED",impact:"MINOR"};
 const metric=(score=93,extra={})=>({score,qualityTier:"EXCEPTIONAL",commentary:"Original assessment",strengths:[strength],weaknesses:[],...extra});
@@ -136,4 +136,75 @@ test("B1 normal prompts retain applicability, timbre and lyric safety; R3/R4 exp
  assert.match(s,/Timeline Grid Cohesion\|Transient Punch\|Melodic Staging\|Instrumental Warmth\|Vocal Dynamics/);
  assert.match(d,/Main-pass provisional score/);
  assert.match(d,/not acoustic verification/);
+});
+
+test("provider transport uses one string regardless of tier count; legacy schema unchanged",()=>{
+ const node={type:"OBJECT",properties:{qualityTier:{type:"STRING",enum:["PROFESSIONAL","EXCEPTIONAL"]},commentary:{type:"STRING"},applicable:{type:"BOOLEAN"}},required:["qualityTier","commentary","applicable"]};
+ for(const count of [12,10,16]){
+  const legacy={type:"OBJECT",properties:Object.fromEntries(Array.from({length:count},(_,i)=>["metric"+i,structuredClone(node)])),required:Array.from({length:count},(_,i)=>"metric"+i)};
+  const frozen=JSON.stringify(legacy);
+  const compact=addCompactCalibrationEvidenceSchema(structuredClone(legacy));
+  assert.equal(JSON.stringify(legacy),frozen);
+  assert.deepEqual(compact.properties.evidenceJson,{type:"STRING"});
+  assert.equal(compact.required.filter(x=>x==="evidenceJson").length,1);
+  assert.equal(calibrationTierPaths(compact).length,count);
+  assert.deepEqual(Object.fromEntries(Object.entries(compact.properties).filter(([k])=>k!=="evidenceJson")),legacy.properties);
+  assert.ok(JSON.stringify(compact).length-frozen.length<100);
+  assert.match(compactCalibrationEvidencePrompt(legacy),/evidenceJson as a STRING/);
+ }
+});
+const transportSchema={properties:{group:{properties:{pitchAccuracy:{properties:{qualityTier:{},commentary:{}}}}},spectralMatch:{properties:{qualityTier:{},commentary:{}}}}};
+const transportRows=[{path:"group.pitchAccuracy",strengths:[strength],weaknesses:[weakness]},{path:"spectralMatch",strengths:[],weaknesses:[]}];
+const transportResult=(rows=transportRows)=>({group:{pitchAccuracy:metric()},spectralMatch:metric(),audibleSources:[],hookPhrase:{text:"",confidence:"UNCERTAIN"},evidenceJson:JSON.stringify(rows)});
+const response=(value=transportResult(),finishReason="STOP")=>({text:JSON.stringify(value),candidates:[{finishReason}]});
+test("compact evidence decodes losslessly before the original evidence gate",()=>{
+ const parsed=decodeCompactCalibrationResponse(response(),transportSchema);
+ assert.deepEqual(parsed.group.pitchAccuracy.strengths,[strength]);
+ assert.deepEqual(parsed.group.pitchAccuracy.weaknesses,[weakness]);
+ assert.deepEqual(parsed.spectralMatch.strengths,[]);
+ assert.equal(parsed.group.pitchAccuracy.commentary,"Original assessment");
+ assert.equal(parsed.evidenceJson,undefined);
+ assert.equal(checkMetricEvidence(parsed.group.pitchAccuracy).score,93);
+ assert.equal(checkMetricEvidence(parsed.spectralMatch).score,88);
+ const rejected=decodeCompactCalibrationResponse(response(transportResult([{...transportRows[0],strengths:[{...strength,location:"unknown"}]},transportRows[1]])),transportSchema);
+ assert.equal(checkMetricEvidence(rejected.group.pitchAccuracy).score,88);
+});
+test("compact transport fails whole call on missing duplicate unknown or malformed evidence envelopes",()=>{
+ for(const rows of [[],[transportRows[0],transportRows[0]],[transportRows[0],{...transportRows[1],path:"__proto__"}],[transportRows[0],{...transportRows[1],weaknesses:null}],[transportRows[0],{...transportRows[1],strengths:Array(13).fill(strength)}]]){
+  assert.throws(()=>decodeCompactCalibrationResponse(response(transportResult(rows)),transportSchema),/did not match/);
+ }
+ for(const val of [{...transportResult(),evidenceJson:"{"},{...transportResult(),evidenceJson:undefined},{...transportResult(),group:null}]){
+  assert.throws(()=>decodeCompactCalibrationResponse(response(val),transportSchema),/did not match/);
+ }
+ assert.throws(()=>decodeCompactCalibrationResponse({text:"{"},transportSchema),/did not match/);
+ assert.throws(()=>decodeCompactCalibrationResponse(response(transportResult(),"MAX_TOKENS"),transportSchema),/incomplete/);
+});
+test("failure classification differentiates observed HTTP 400 from transient and historic failures",()=>{
+ const rejected=new Error('{"error":{"code":400,"message":"The specified schema produces a constraint that has too many states for serving.","status":"INVALID_ARGUMENT"}}');
+ assert.deepEqual(classifyCalibrationCallFailure(rejected),{kind:"SCHEMA_COMPLEXITY",status:400});
+ assert.deepEqual(classifyCalibrationCallFailure({status:400,message:"bad audio"}),{kind:"INVALID_REQUEST",status:400});
+ assert.deepEqual(classifyCalibrationCallFailure({status:503},true),{kind:"TRANSIENT_PROVIDER",status:503});
+ assert.deepEqual(classifyCalibrationCallFailure({status:429},false),{kind:"PROVIDER_REJECTED",status:429});
+ const c={subMetricsCall1Failed:true,subMetricsCall2Failed:true};
+ assert.match(calibrationFallbackWarning(c,[1]),/cause was not established/);
+ initializeCalibrationAudit(c);recordCalibrationCallFailure(c,1,rejected);recordCalibrationCallFailure(c,2,{status:503},true);
+ const warning=calibrationFallbackWarning(c,[1,2]);
+ assert.match(warning,/schema as too complex/);assert.match(warning,/transient failure/);assert.doesNotMatch(warning,/service was busy/);
+ assert.equal(calibrationFallbackWarning(c,[3]),"");
+ assert.deepEqual(c.calibrationAudit.callFailures[1],{kind:"SCHEMA_COMPLEXITY",status:400});
+ const historic={};recordCalibrationCallFailure(historic,1,rejected);assert.deepEqual(historic,{});
+ try{decodeCompactCalibrationResponse(response(transportResult(),"MAX_TOKENS"),transportSchema);}catch(err){assert.equal(classifyCalibrationCallFailure(err).kind,"TRUNCATED_RESPONSE");}
+ try{decodeCompactCalibrationResponse({text:"{"},transportSchema);}catch(err){assert.equal(classifyCalibrationCallFailure(err).kind,"INVALID_RESPONSE");}
+});
+test("all three normal provider routes decode before mapping and record failure; A2 uses original schema",async()=>{
+ const s=await readFile("server.ts","utf8"),d=await readFile("src/components/CritiqueDisplay.tsx","utf8");
+ for(const n of [1,2,3]){
+  assert.ok(s.includes("responseSchema: isA2PilotRequest() ? SUBMETRICS_SCHEMA_"+n+" : normalEvidenceSchema(SUBMETRICS_SCHEMA_"+n+")"));
+  assert.ok(s.includes("isA2PilotRequest() ? JSON.parse(response.text) : decodeCompactCalibrationResponse(response,SUBMETRICS_SCHEMA_"+n+")"));
+  assert.equal((s.match(new RegExp("recordCalibrationCallFailure\\((?:parsedCritique|critique),"+n+",subErr","g"))??[]).length,3);
+ }
+ assert.match(s,/return main \? copy : addCompactCalibrationEvidenceSchema\(copy\)/);
+ assert.doesNotMatch(s,/node\.properties\.(?:strengths|weaknesses)=/);
+ assert.doesNotMatch(d,/AI service was busy/);
+ assert.match(d,/calibrationAudit\?\.callFailures/);
 });
