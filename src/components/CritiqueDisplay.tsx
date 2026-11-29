@@ -1584,11 +1584,11 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   // Fallbacks to avoid crashes on older or incomplete structures returned by standard API routes
   const lyricsScore = critique?.lyricalImpact?.score ?? 78;
   const lyricsClarity = critique?.lyricalImpact?.meaningClarity ?? "Lyric assessment unavailable.";
-  const lyricsFeedback = critique?.lyricalImpact?.feedback ?? "No saved lyrical assessment.";
+  const lyricsFeedback = (critique as any)?.calibrationParentSummaries?.["lyricalImpact.score"] ?? critique?.lyricalImpact?.feedback ?? "No saved lyrical assessment.";
 
   const theoryScore = critique?.musicTheory?.score ?? 84;
   const theoryStructures = critique?.musicTheory?.chordStructures ?? "Chord structure unavailable.";
-  const theoryFeedback = critique?.musicTheory?.feedback ?? "No saved music-theory assessment.";
+  const theoryFeedback = (critique as any)?.calibrationParentSummaries?.["musicTheory.score"] ?? critique?.musicTheory?.feedback ?? "No saved music-theory assessment.";
 
   const searchScore = critique?.titleSearchability?.score ?? 68;
   const searchLevel = critique?.titleSearchability?.uniquenessLevel ?? "Title assessment unavailable.";
@@ -1693,7 +1693,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric identifies key genre structures and creative arrangements that influence modern playlist curators.",
       description: "Evaluates whether the creative sonic layout and acoustic landscape fit the aesthetic genre target. The three child metrics judge creative production craft; the parent Production Index may also receive a separately documented technical-finish modifier when objective audio measurements show a severe production defect.",
-      feedback: critique?.productionFinishEvidence?.summary
+      feedback: (critique as any)?.calibrationParentSummaries?.["scores.overallProduction"] ?? critique?.productionFinishEvidence?.summary
         ? `Core genre profile: ${critique?.vibe?.genre ?? "N/A"}. Subgenre: ${critique?.vibe?.subgenre ?? "N/A"}. Aesthetic blueprint style: ${critique?.vibe?.aesthetic ?? "N/A"}. Production finish cross-check: ${critique.productionFinishEvidence.summary}`
         : `Core genre profile: ${critique?.vibe?.genre ?? "N/A"}. Subgenre: ${critique?.vibe?.subgenre ?? "N/A"}. Aesthetic blueprint style: ${critique?.vibe?.aesthetic ?? "N/A"}.`
     },
@@ -2392,7 +2392,8 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
         addAggRow(colors, group.agg, aggScoreMap[group.agg] ?? null, aggNoteMap[group.agg] ?? "");
         lastAgg = group.agg;
       }
-      const coreExportScore = m.applicable === false ? "N/A" : m.score ?? "Unavailable";
+      const coreSavedPaths:Record<string,any>={production:critique?.scores?.overallProduction,readiness:critique?.scores?.commercialReadiness,mix:critique?.mixQuality?.score,vocals:critique?.performance?.vocalScore,instrumental:critique?.performance?.instrumentalScore,artistic:critique?.subMetricsCall2?.artisticAnalysis?.score,lyrics:critique?.lyricalImpact?.score,theory:critique?.musicTheory?.score,"dna-melodic":critique?.subMetricsCall2?.melodicHooks?.score,"dna-tension":critique?.subMetricsCall2?.acousticTension?.score,"dna-density":critique?.subMetricsCall2?.songwritingDensity?.score};
+      const coreExportScore = m.applicable === false ? "N/A" : (Object.prototype.hasOwnProperty.call(coreSavedPaths,m.id)?coreSavedPaths[m.id]:m.score) ?? "Unavailable";
       addCoreRow(colors, m.name, coreExportScore, (m.feedback || "").replace(/\n/g, " ").replace(/(\d+\s*)?[+-]\s*\d+\s*points?:\s*/gi, ""));
       (m.subParams || []).forEach((param: any, idx: number) => {
         const realSub = getRealSubMetric(critique, m.id, idx);

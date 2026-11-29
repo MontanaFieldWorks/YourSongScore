@@ -87,7 +87,7 @@ test("Excel Source Diagnostics uses helper while public report and scoring sourc
   assert.match(display, /for \(const evidence of getClimaxTrajectoryEvidenceRows\(critique\)\)/);
   assert.match(display, /wsSourceDiagnostics\.addRow\(evidence\)/);
   assert.match(display, /field: "Competing peaks \(informational; not scored\)"/);
-  assert.match(display, /name: "Climax Trajectory",\s*score: climaxTrajectoryQualityScore \?\? 75/);
+  assert.match(display, /name: "Climax Trajectory",\s*score: climaxTrajectoryQualityScore,/);
   const src = await readFile("server.ts", "utf8");
   assert.match(src, /assignTierScore\(call2\?\.acousticTension\?\.climaxTrajectory/);
 });
