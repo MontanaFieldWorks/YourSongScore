@@ -5,6 +5,7 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
+import { getCalibrationAuditRows } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
@@ -1881,6 +1882,12 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const buildFullReportBuffer = async (): Promise<Uint8Array> => {
     const workbook = new ExcelJS.Workbook();
     const ws = workbook.addWorksheet("YSS Full Report", { views: [{ showGridLines: false }] });
+    const wsCalibration = workbook.addWorksheet("Scoring Provenance", {views:[{state:"frozen",ySplit:1}]});
+    wsCalibration.columns = [ ["Metric","path",55],["Call","call",10],["Original tier","originalTier",24],["Mapped score","mappedScore",16],["Pre-cap score","preCapScore",16],["Final score","finalScore",16],["Applicable","applicable",14],["Adjustments / reason","changes",72],["Original commentary","originalCommentary",90],["Final commentary","finalCommentary",90] ].map(([header,key,width])=>({header:String(header),key:String(key),width:Number(width)}));
+    wsCalibration.getRow(1).font={bold:true};
+    const calibrationRows=getCalibrationAuditRows(critique);
+    for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
+    if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
     const wsEchoNest = workbook.addWorksheet("Echo Nest Scorecard", { views: [{ showGridLines: false }] });
     const wsEngineering = workbook.addWorksheet("Engineering Studio", { views: [{ showGridLines: false }] });
     // Diagnostic-only audit trail. These values are never used for scores or N/A decisions.

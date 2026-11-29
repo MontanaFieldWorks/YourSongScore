@@ -9,6 +9,7 @@ import { GoogleGenAI as A2PilotGoogleGenAI } from "@google/genai-a2-pilot";
 import dotenv from "dotenv";
 import { GENRE_MAP } from "./src/data/musicData";
 import { parseAuralisNarrativePacket, formatAuralisNarrativeContext, selectAuralisHybridInputs, computeMixBalanceScore, markMudPreventionDiagnosticOnly, MUD_DIAGNOSTIC_SCORING_VERSION } from "./src/lib/mudPreventionDiagnostic";
+import { initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap } from "./src/lib/scoringCalibration";
 import { captureA2ServerProductionInputs, captureA2ServerMixInputs, captureA2ServerSpectralScore } from "./src/lib/a2ScoringProvenance";
 import { withholdA2RawEvidence, getRestrictedA2RawEvidence } from "./src/lib/a2InternalEvidence";
 import { describeLowEndGateFactors, captureA2OriginalAssertionSnapshot } from "./src/lib/sourceVerificationDiagnostics";
@@ -1558,11 +1559,13 @@ function reconcileParentScores(parsedCritique: any): void {
 
     if (c1Ready.aestheticDesign && typeof c1Ready.aestheticDesign.score === "number" && c1Ready.aestheticDesign.score > finishCeiling) {
       c1Ready.aestheticDesign.score = finishCeiling;
+      recordCalibrationCap(parsedCritique,"subMetricsCall1.aestheticDesign","SERVER_FINISH","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",finishCeiling);
       c1Ready.aestheticDesign.commentary =
         `The creative direction may still be coherent, but the delivered audio shows a multi-signal production-finish outlier pattern that materially limits how fully that design is realized in the master. ${finishEvidence.summary}`;
     }
     if (c1Ready.spaceAndDensity && typeof c1Ready.spaceAndDensity.score === "number" && c1Ready.spaceAndDensity.score > spaceDensityCeiling) {
       c1Ready.spaceAndDensity.score = spaceDensityCeiling;
+      recordCalibrationCap(parsedCritique,"subMetricsCall1.spaceAndDensity","SERVER_FINISH","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",spaceDensityCeiling);
       c1Ready.spaceAndDensity.commentary =
         `The arrangement may retain usable separation, but the delivered spectrum is too uneven to support a 90+ space-and-density result. Extreme finish outliers indicate that apparent openness is not translating as balanced, reference-level spectral occupancy. ${finishEvidence.summary}`;
       const trace = c1Ready.a2ScoringProvenance?.spaceAndDensity;
@@ -1573,11 +1576,13 @@ function reconcileParentScores(parsedCritique: any): void {
     }
     if (c1Ready.paletteCohesion && typeof c1Ready.paletteCohesion.score === "number" && c1Ready.paletteCohesion.score > paletteCohesionCeiling) {
       c1Ready.paletteCohesion.score = paletteCohesionCeiling;
+      recordCalibrationCap(parsedCritique,"subMetricsCall1.paletteCohesion","SERVER_FINISH","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",paletteCohesionCeiling);
       c1Ready.paletteCohesion.commentary =
         `A consistent timbral character can still be present, but consistency alone is not proof of exceptional palette craft. The severe production-finish outlier pattern prevents a top-band cohesion score for the delivered master. ${finishEvidence.summary}`;
     }
     if (c1Ready.spectralMatch && typeof c1Ready.spectralMatch.score === "number" && c1Ready.spectralMatch.score > finishCeiling) {
       c1Ready.spectralMatch.score = finishCeiling;
+      recordCalibrationCap(parsedCritique,"subMetricsCall1.spectralMatch","SERVER_FINISH","PRODUCTION_FINISH_MULTI_SIGNAL_CEILING",finishCeiling);
       c1Ready.spectralMatch.commentary =
         `The spectrum contains multiple independent extreme outliers relative to the calibrated commercial-master corridor, so a top-tier spectral-match score is not supported. ${finishEvidence.summary}`;
     }
@@ -2480,6 +2485,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       SYSTEM_PROMPT,
       threeX
     );
+    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique);
     parsedCritique.productionFinishEvidence = productionFinishEvidence;
     parsedCritique.productionScoringVersion = MUD_DIAGNOSTIC_SCORING_VERSION;
     if (isA2PilotRequest()) {
@@ -2503,6 +2509,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       console.log("[Call 1] Starting Sub-Metrics Call 1...");
       const subMetricsCall1 = await performSubMetricsCall1(audioPart, parsedCritique, spectrogramImagePart, stereoCorrelation, sibilanceSeverity, timbralConsistency, isA2PilotRequest()?bandEnergies:undefined, lowEndEvidence, mudEvidence, midrangeEvidence, auralisContext);
       parsedCritique.subMetricsCall1 = subMetricsCall1;
+      captureCalibrationCall(parsedCritique,1);
       parsedCritique.subMetricsCall1Failed = false;
       console.log("[Call 1] Sub-Metrics Call 1 completed successfully.");
     } catch (subErr: any) {
@@ -2540,6 +2547,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       console.log("[Call 2] Starting Sub-Metrics Call 2...");
       const subMetricsCall2 = await performSubMetricsCall2(audioPart, parsedCritique, inferredChordSummary ?? chordProgressionSummary, melodySummary, auralisContext);
       parsedCritique.subMetricsCall2 = subMetricsCall2;
+      captureCalibrationCall(parsedCritique,2);
       parsedCritique.subMetricsCall2Failed = false;
       console.log("[Call 2] Sub-Metrics Call 2 completed successfully.");
     } catch (subErr: any) {
@@ -2565,6 +2573,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
         auralisContext
       );
       parsedCritique.subMetricsCall3 = subMetricsCall3;
+      captureCalibrationCall(parsedCritique,3);
       parsedCritique.subMetricsCall3Failed = false;
       console.log("[Call 3] Sub-Metrics Call 3 completed successfully.");
     } catch (subErr: any) {
@@ -2581,8 +2590,10 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       parsedCritique.a2OriginalAssertionSnapshot = captureA2OriginalAssertionSnapshot(parsedCritique);
     }
     reconcileParentScores(parsedCritique);
+    captureCalibrationStage(parsedCritique,"SERVER_RECONCILIATION","Parent aggregation, applicability and server finish policy");
     enforceClassicalInstrumentalSourceNeutrality(parsedCritique);
     enforceBlindReportIntegrity(parsedCritique, metaTitle);
+    captureCalibrationStage(parsedCritique,"SERVER_FINAL","Source and blind-report integrity");
 
     // Withhold unfiltered Gemini text in a process-local, authenticated vault.
     // Ordinary API responses and Excel reports never contain raw A2 commentary.
@@ -2783,6 +2794,7 @@ app.post("/api/critique-url", async (req, res) => {
       SYSTEM_PROMPT,
       !!threeX
     );
+    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique);
     parsedCritique.productionFinishEvidence = productionFinishEvidence;
     parsedCritique.productionScoringVersion = MUD_DIAGNOSTIC_SCORING_VERSION;
 
@@ -2797,6 +2809,7 @@ app.post("/api/critique-url", async (req, res) => {
       console.log("[Call 1] Starting Sub-Metrics Call 1 (URL route)...");
       const subMetricsCall1 = await performSubMetricsCall1(audioPart, parsedCritique, spectrogramImagePart, stereoCorrelation, sibilanceSeverity, timbralConsistency, undefined, lowEndEvidence, mudEvidence, midrangeEvidence,formatAuralisNarrativeContext(null));
       parsedCritique.subMetricsCall1 = subMetricsCall1;
+      captureCalibrationCall(parsedCritique,1);
       parsedCritique.subMetricsCall1Failed = false;
     } catch (subErr: any) {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
@@ -2825,6 +2838,7 @@ app.post("/api/critique-url", async (req, res) => {
       console.log("[Call 2] Starting Sub-Metrics Call 2 (URL route)...");
       const subMetricsCall2 = await performSubMetricsCall2(audioPart, parsedCritique, inferredChordSummary ?? chordProgressionSummary, melodySummary,formatAuralisNarrativeContext(null));
       parsedCritique.subMetricsCall2 = subMetricsCall2;
+      captureCalibrationCall(parsedCritique,2);
       parsedCritique.subMetricsCall2Failed = false;
     } catch (subErr: any) {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
@@ -2849,6 +2863,7 @@ app.post("/api/critique-url", async (req, res) => {
         formatAuralisNarrativeContext(null)
       );
       parsedCritique.subMetricsCall3 = subMetricsCall3;
+      captureCalibrationCall(parsedCritique,3);
       parsedCritique.subMetricsCall3Failed = false;
     } catch (subErr: any) {
       if (isGeminiPrepayExhausted(subErr)) throw subErr;
@@ -2858,8 +2873,10 @@ app.post("/api/critique-url", async (req, res) => {
 
     validateGenrePair(parsedCritique);
     reconcileParentScores(parsedCritique);
+    captureCalibrationStage(parsedCritique,"SERVER_RECONCILIATION","Parent aggregation, applicability and server finish policy");
     enforceClassicalInstrumentalSourceNeutrality(parsedCritique);
     enforceBlindReportIntegrity(parsedCritique, metaTitle);
+    captureCalibrationStage(parsedCritique,"SERVER_FINAL","Source and blind-report integrity");
 
     // Withhold unfiltered Gemini text in a process-local, authenticated vault.
     // Ordinary API responses and Excel reports never contain raw A2 commentary.
