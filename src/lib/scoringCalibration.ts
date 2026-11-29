@@ -3,7 +3,7 @@ export const CALIBRATION_VERSION = "evidence-calibration-v1";
 type AuditValue = number | null;
 type Stage = { stage: string; score: AuditValue; applicable: boolean; reason: string };
 export type MetricAudit = { path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
-export type CalibrationAudit = { version: typeof CALIBRATION_VERSION; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult };
+export type CalibrationAudit = { version: typeof CALIBRATION_VERSION; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
 const numeric = (x: unknown): AuditValue => typeof x === "number" && Number.isFinite(x) ? x : null;
 const text = (x: unknown) => typeof x === "string" ? x.slice(0, 4000) : "";
 const at = (root: any, path: string) => path.split(".").reduce((v, key) => v?.[key], root);
@@ -79,6 +79,95 @@ export function getCalibrationAuditRows(c: any) {
       acceptedStrengths:JSON.stringify(at(c,row.path)?.acceptedStrengths ?? []),acceptedWeaknesses:JSON.stringify(at(c,row.path)?.acceptedWeaknesses ?? []),
       firstChange:first?.stage ?? "NONE"};
   });
+}
+
+
+/** Provider transport only: one unconstrained string instead of repeated nested
+ * evidence schemas. All tier/role/applicability fields retain their existing schema.
+ * Expected metric paths come from that same schema, never from model prose. */
+export function calibrationTierPaths(schema:any):string[] {
+  const paths:string[]=[];
+  const walk=(node:any,path:string)=>{
+    if(node?.properties?.qualityTier)paths.push(path);
+    for(const [key,child] of Object.entries(node?.properties??{}))walk(child,path?path+"."+key:key);
+  };
+  walk(schema,"");
+  return paths;
+}
+export function addCompactCalibrationEvidenceSchema(schema:any):any {
+  // Callers supply an independent clone; do not modify the legacy/A2 schema.
+  schema.properties.evidenceJson={type:"STRING"};
+  schema.required=[...(schema.required??[]),"evidenceJson"];
+  return schema;
+}
+export function compactCalibrationEvidencePrompt(schema:any):string {
+  return "\nNORMAL EVIDENCE TRANSPORT (overrides only the placement of the strength and weakness arrays above): Return evidenceJson as a STRING containing a valid JSON array, not a nested response-schema object. Each entry has exactly path, strengths, weaknesses; use one entry per listed path, no duplicates or extra paths. Example of the string content: [{\"path\":\""+(calibrationTierPaths(schema)[0]??"metric")+"\",\"strengths\":[],\"weaknesses\":[]}]. Include all applicable and inapplicable paths; empty arrays are valid only when no finding is established or the metric does not apply. Use the full structured finding fields and enums defined above; maximum 12 strengths and 12 weaknesses per path. Do not place evidence arrays directly on metric objects. Keep the original qualityTier, commentary, applicability and role fields on their original objects. Exact required evidence paths: "+JSON.stringify(calibrationTierPaths(schema))+".";
+}
+type CalibrationFailureKind="SCHEMA_COMPLEXITY"|"INVALID_REQUEST"|"INVALID_RESPONSE"|"TRUNCATED_RESPONSE"|"TRANSIENT_PROVIDER"|"PROVIDER_REJECTED"|"UNKNOWN";
+export type CalibrationCallFailure={kind:CalibrationFailureKind;status:number|null};
+class CalibrationTransportError extends Error {
+  constructor(public kind:"INVALID_RESPONSE"|"TRUNCATED_RESPONSE"){super("Normal calibration response "+(kind==="TRUNCATED_RESPONSE"?"was incomplete":"did not match the evidence transport"));this.name="CalibrationTransportError";}
+}
+export function decodeCompactCalibrationResponse(response:any,schema:any):any {
+  const finish=response?.candidates?.[0]?.finishReason;
+  if(finish==="MAX_TOKENS")throw new CalibrationTransportError("TRUNCATED_RESPONSE");
+  if(finish&&finish!=="STOP"&&finish!=="FINISH_REASON_UNSPECIFIED")throw new CalibrationTransportError("INVALID_RESPONSE");
+  try {
+    if(typeof response?.text!=="string")throw Error();
+    const parsed=JSON.parse(response.text);
+    if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)||typeof parsed.evidenceJson!=="string")throw Error();
+    const entries=JSON.parse(parsed.evidenceJson);
+    const expected=new Set(calibrationTierPaths(schema)),seen=new Set<string>();
+    if(!Array.isArray(entries)||entries.length!==expected.size)throw Error();
+    // Validate the entire envelope before attaching anything. Individual finding
+    // admissibility is still decided by the existing server evidence validator.
+    const attach:{node:any;strengths:unknown[];weaknesses:unknown[]}[]=[];
+    for(const entry of entries){
+      if(!entry||typeof entry!=="object"||typeof entry.path!=="string"||!expected.has(entry.path)||seen.has(entry.path)||
+         !Array.isArray(entry.strengths)||!Array.isArray(entry.weaknesses)||entry.strengths.length>12||entry.weaknesses.length>12)throw Error();
+      const node=at(parsed,entry.path);
+      if(!node||typeof node!=="object"||Array.isArray(node)||typeof node.qualityTier!=="string"||typeof node.commentary!=="string")throw Error();
+      seen.add(entry.path);
+      attach.push({node,strengths:entry.strengths,weaknesses:entry.weaknesses});
+    }
+    if(seen.size!==expected.size)throw Error();
+    for(const entry of attach){entry.node.strengths=entry.strengths;entry.node.weaknesses=entry.weaknesses;}
+    delete parsed.evidenceJson;
+    return parsed;
+  }catch{throw new CalibrationTransportError("INVALID_RESPONSE");}
+}
+export function classifyCalibrationCallFailure(err:any,transient=false):CalibrationCallFailure {
+  if(err instanceof CalibrationTransportError)return {kind:err.kind,status:null};
+  const message=[err?.message,err?.error?.message,typeof err==="string"?err:""].filter(v=>typeof v==="string").join(" ");
+  const raw=Number(err?.status??err?.code??err?.error?.code);
+  const matched=message.match(/(?:["']?code["']?\s*:\s*|\bHTTP\s*)([45]\d\d)\b/i);
+  const status=Number.isInteger(raw)&&raw>=400&&raw<=599?raw:matched?Number(matched[1]):null;
+  if(status===400&&/schema[\s\S]{0,300}(?:too many states|too complex|complexity)|constraint[\s\S]{0,100}too many states/i.test(message))return {kind:"SCHEMA_COMPLEXITY",status};
+  if(status===400||status===413||status===422)return {kind:"INVALID_REQUEST",status};
+  if(transient)return {kind:"TRANSIENT_PROVIDER",status};
+  if(status!==null)return {kind:"PROVIDER_REJECTED",status};
+  return {kind:"UNKNOWN",status:null};
+}
+export function recordCalibrationCallFailure(c:any,call:number,err:unknown,transient=false){
+  if(c?.calibrationAudit?.version!==CALIBRATION_VERSION)return;
+  (c.calibrationAudit.callFailures??={})[call]=classifyCalibrationCallFailure(err,transient);
+}
+const failureText:Record<CalibrationFailureKind,string>={
+  SCHEMA_COMPLEXITY:"AI provider rejected the response schema as too complex; a retry without a compatibility correction is not appropriate.",
+  INVALID_REQUEST:"AI provider rejected the analysis request; investigate the request before retrying.",
+  INVALID_RESPONSE:"AI response was missing or malformed; the detailed assessment was not accepted.",
+  TRUNCATED_RESPONSE:"AI response was truncated; the detailed assessment was not accepted.",
+  TRANSIENT_PROVIDER:"AI provider reported a transient failure after the permitted attempts.",
+  PROVIDER_REJECTED:"AI provider rejected the request; check the reported status before retrying.",
+  UNKNOWN:"Failure cause was not established; check diagnostics before retrying."
+};
+export function calibrationFallbackWarning(c:any,calls:number[]):string {
+  const failed=calls.filter(n=>c?.["subMetricsCall"+n+"Failed"]===true);
+  if(!failed.length)return "";
+  return "⚠️ LIVE ANALYSIS INCOMPLETE — detailed scores are unavailable; any fallback estimate is not fresh analysis. "+
+    failed.map(n=>{const failure=c.calibrationAudit?.callFailures?.[n] as CalibrationCallFailure|undefined;
+      const reason=failure&&Object.prototype.hasOwnProperty.call(failureText,failure.kind)?failureText[failure.kind]:failureText.UNKNOWN;
+      return "Call "+n+": "+reason;}).join(" ")+" — ";
 }
 
 // Provisional beta policy: LRA describes delivered loudness movement, not musical tension.
