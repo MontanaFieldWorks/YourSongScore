@@ -1735,6 +1735,7 @@ export function getAuralisBetaAuditReportRows(critique:unknown):AuralisBetaExcel
   add("Objective Dynamics","Full-channel crest factor (dB)",number(dynamics.dynamicModulation.crestFactorDb));
   add("Objective Dynamics","Climax Trajectory status",dynamics.climaxTrajectory.status);
   add("Objective Dynamics","Peak window centre (seconds)",number(dynamics.climaxTrajectory.peakTimeSec));
+  add("Objective Dynamics","Peak window centre (mm:ss.s)",formatAuralisTimestamp(dynamics.climaxTrajectory.peakTimeSec));
   add("Objective Dynamics","Peak window centre (% decoded duration)",number(dynamics.climaxTrajectory.peakPositionPct));
   add("Objective Dynamics","Peak 3-second loudness (LUFS)",number(dynamics.climaxTrajectory.peakLufs));
   add("Objective Dynamics","Rise above opening mean power (LU)",number(dynamics.climaxTrajectory.openingRiseLu));
@@ -1929,6 +1930,13 @@ export function getAuralisDynamicsFindings(critique:unknown) {
   };
 }
 
+/** Deterministic programme timestamp, not a musical-event inference. */
+export function formatAuralisTimestamp(seconds:unknown):string {
+  if(typeof seconds!=="number"||!Number.isFinite(seconds)||seconds<0||seconds>Number.MAX_SAFE_INTEGER/10)return "unavailable";
+  const tenths=Math.round(seconds*10);
+  const minutes=Math.floor(tenths/600),whole=Math.floor((tenths%600)/10),fraction=tenths%10;
+  return minutes+":"+String(whole).padStart(2,"0")+"."+fraction;
+}
 export function formatAuralisDynamicsFindings(critique:unknown):string {
   const f=getAuralisDynamicsFindings(critique),d=f.dynamicModulation,t=f.climaxTrajectory;
   const val=(v:number|null,unit:string)=>v===null?"unavailable":v.toFixed(1)+" "+unit;
@@ -1936,7 +1944,7 @@ export function formatAuralisDynamicsFindings(critique:unknown):string {
     "Dynamic Modulation: gated loudness range "+val(d.loudnessRangeLu,"LU")+
     "; full-channel crest factor "+val(d.crestFactorDb,"dB")+
     ". Climax Trajectory: highest measured 3-second programme loudness window centred at "+
-    val(t.peakTimeSec,"s")+" ("+val(t.peakPositionPct,"% of decoded duration")+")"+
+    val(t.peakTimeSec,"s")+" ("+formatAuralisTimestamp(t.peakTimeSec)+"; "+val(t.peakPositionPct,"% of decoded duration")+")"+
     "; peak "+val(t.peakLufs,"LUFS")+"; rise above mean opening-window power "+val(t.openingRiseLu,"LU")+
     ". This is the first highest window if tied, not proof of a unique musical climax or effective artistic payoff.";
 }
@@ -2039,9 +2047,9 @@ export function formatAuralisNarrativeContext(raw:unknown,savedReport=false):str
     (m.bandPowerSharePct?m.bandPowerSharePct.map((v,i)=>bands[i]+" Hz "+v.toFixed(3)+"%").join("; "):"unavailable")+". "+
     "Integrated loudness "+val(m.integratedLufs,"LUFS")+"; sample peak "+val(m.samplePeakDbfs,"dBFS")+
     "; Dynamic Modulation: gated LRA "+val(m.loudnessRangeLu,"LU")+", full-channel crest factor "+val(m.crestFactorDb,"dB")+
-    ". Climax Trajectory: highest three-second programme loudness window centered at "+val(m.peakTimeSec,"s")+
+    ". Climax Trajectory: highest three-second programme loudness window centered at "+val(m.peakTimeSec,"s")+" ("+formatAuralisTimestamp(m.peakTimeSec)+")"+
     ", peak "+val(m.peakLufs,"LUFS")+", opening-to-peak rise "+val(m.openingRiseLu,"LU")+
-    ". This does not establish musical climax or artistic payoff. "+instruction;
+    ". This does not establish musical climax or artistic payoff. The measured timestamp is formatted deterministically above; do not convert it yourself or repeat a measured timestamp in your listening narrative. Describe musical climax independently, using listening-estimated locations when relevant. "+instruction;
 }
 
 // Hybrid beta: retain compatible existing thresholds; never translate absolute
