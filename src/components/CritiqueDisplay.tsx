@@ -5,7 +5,7 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
-import { getCalibrationAuditRows, getCalibrationDistribution, calibrationFallbackWarning } from "../lib/scoringCalibration";
+import { isCalibrationV2, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
@@ -482,6 +482,7 @@ export function getEchoNestTier(item: { value: number; min: number; max: number 
 // server cross-check; neither a single LUFS miss nor genre-specific tonal style
 // can trigger it by itself.
 function getVerifiedProductionFinishCeiling(critique: any): number | null {
+  if(isCalibrationV2(critique))return null;
   const evidence = critique?.productionFinishEvidence;
   // App.tsx reconciles the original server measurement with final browser DSP,
   // retaining the stricter valid ceiling and labeling it production-grounding-v3.
@@ -1590,9 +1591,13 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const theoryStructures = critique?.musicTheory?.chordStructures ?? "Chord structure unavailable.";
   const theoryFeedback = (critique as any)?.calibrationParentSummaries?.["musicTheory.score"] ?? critique?.musicTheory?.feedback ?? "No saved music-theory assessment.";
 
-  const searchScore = critique?.titleSearchability?.score ?? 68;
+  const seoAssessment=titleSearchabilityDisplay(critique);
+  const searchScore = seoAssessment.display??0; // 0 is an internal placeholder only; N/A is rendered for absent titles.
+  const calibrationCompositeStatuses=getCalibrationCompositeStatuses(critique);
+  const calibrationCounts=isCalibrationV2(critique)?getCalibrationAssessmentCounts(critique):{};
+  const calibrationRowsForDisplay=isCalibrationV2(critique)?getCalibrationAuditRows(critique):[];
   const searchLevel = critique?.titleSearchability?.uniquenessLevel ?? "Title assessment unavailable.";
-  const searchFeedback = critique?.titleSearchability?.feedback ?? "No saved title-searchability assessment.";
+  const searchFeedback = (critique?.titleSearchability?.feedback ?? "No saved title-searchability assessment.")+" "+seoAssessment.note;
 
   const artisticScore = critique?.subMetricsCall2?.artisticAnalysis?.score ?? Math.min(100, Math.round(theoryScore * 0.40 + (critique?.scores?.overallProduction ?? 75) * 0.60));
 
@@ -1868,7 +1873,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       name: "Song Title Searchability",
       subtitle: "Title Text Assessment",
       score: searchScore,
-      applicable: critique?.titleSearchability?.applicable,
+      applicable: seoAssessment.applicable,
 
       colorClass: "stroke-pink-400",
       hoverText: "A title-text heuristic if a real song title was supplied. No public search or streaming index is queried.",
@@ -1883,14 +1888,21 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     const workbook = new ExcelJS.Workbook();
     const ws = workbook.addWorksheet("YSS Full Report", { views: [{ showGridLines: false }] });
     const wsCalibration = workbook.addWorksheet("Scoring Provenance", {views:[{state:"frozen",ySplit:1}]});
-    wsCalibration.columns = [ ["Metric","path",55],["Call","call",10],["Original tier","originalTier",24],["Main-pass provisional score","mainPassProvisionalScore",24],["Mapped score","mappedScore",16],["Pre-cap score","preCapScore",16],["Final score","finalScore",16],["Applicable","applicable",14],["Adjustments / reason","changes",72],["Original commentary","originalCommentary",90],["Final commentary","finalCommentary",90],["Accepted strengths (model evidence)","acceptedStrengths",90],["Accepted weaknesses (model evidence)","acceptedWeaknesses",90] ].map(([header,key,width])=>({header:String(header),key:String(key),width:Number(width)}));
+    wsCalibration.columns = [ ["Metric","path",55],["Call","call",10],["Original tier","originalTier",24],["Main-pass provisional score","mainPassProvisionalScore",24],["Mapped score","mappedScore",16],["Pre-cap score","preCapScore",16],["Final score","finalScore",16],["Applicable","applicable",14],["Adjustments / reason","changes",72],["Original commentary","originalCommentary",90],["Final commentary","finalCommentary",90],["Accepted strengths (model evidence)","acceptedStrengths",90],["Accepted weaknesses (model evidence)","acceptedWeaknesses",90],["Assessment status","assessmentStatus",25],["Original provisional estimate","proposedScore",22],["Contribution to aggregate","contribution",22],["Evidence disposition funnel","evidenceFunnel",90] ].map(([header,key,width])=>({header:String(header),key:String(key),width:Number(width)}));
     wsCalibration.getRow(1).font={bold:true};
     const calibrationRows=getCalibrationAuditRows(critique);
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
     for(const [call,failure] of Object.entries(critique.calibrationAudit?.callFailures ?? {})) if(failure) wsCalibration.addRow({path:"Failed detailed analysis",call:Number(call),changes:failure.kind+"; HTTP "+(failure.status??"unknown")});
     if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
-    for(const [score,count] of Object.entries(getCalibrationDistribution(critique))) wsCalibration.addRow({path:"Unique tiered judgment distribution: "+score,changes:String(count)});
+    for(const [score,count] of Object.entries(getCalibrationDistribution(critique))) wsCalibration.addRow({path:(isCalibrationV2(critique)?"Supported tiered judgment distribution: ":"Unique tiered judgment distribution: ")+score,changes:String(count)});
+    if(isCalibrationV2(critique)){
+      for(const [score,count] of Object.entries(getProvisionalCalibrationDistribution(critique)))wsCalibration.addRow({path:"Provisional proposed tier distribution: "+score,changes:String(count)});
+      for(const [call,counts] of Object.entries(calibrationCounts))wsCalibration.addRow({path:"Evidence coverage by call",call:Number(call),changes:JSON.stringify(counts)});
+      for(const [parent,result] of Object.entries(critique.calibrationAudit?.parentResults??{}))wsCalibration.addRow({path:"Parent reconciliation: "+parent,assessmentStatus:result.status,finalScore:result.score??"Unavailable",changes:calibrationParentNote(result)});
+      for(const [key,status] of Object.entries(calibrationCompositeStatuses))wsCalibration.addRow({path:"Composite status: "+key,assessmentStatus:status.status,changes:"Uncertain weight "+status.uncertainWeight.toFixed(1)+"%"});
+      wsCalibration.addRow({path:"Title provenance",changes:critique.calibrationAudit?.titleSource??"UNKNOWN",mappedScore:seoAssessment.raw??"N/A",finalScore:seoAssessment.display??"N/A",finalCommentary:seoAssessment.note});
+    }
     const agreement=critique.calibrationAudit?.agreement;
     if(agreement){
       for(const item of agreement.sources)wsCalibration.addRow({path:"Source agreement: "+item.name,changes:(item.status==="AGREEMENT"?"MODEL_AGREEMENT":item.status)+"; clear calls "+item.calls.join(", ")+"; model agreement after candidate review, not acoustic verification."});
@@ -2129,9 +2141,10 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     // This is deliberately sourced from computeCategoryScores() so the spreadsheet and
     // UI cannot silently drift apart during validation.
     const summaryScores = computeCategoryScores(critique);
+    const summaryLabel=(label:string,key:string)=>label+(calibrationCompositeStatuses[key]?.status==="PROVISIONAL"?" (PROVISIONAL)":"");
     const summaryRows = [
-      ["STREAMING READINESS", summaryScores.streamingReadiness, "SONIC SOUNDPRINT", summaryScores.sonicSoundprint],
-      ["STRUCTURAL ENGAGEMENT", summaryScores.compositionalDepth, "COMPOSITIONAL DEPTH", critique?.musicTheory?.score ?? 75],
+      [summaryLabel("STREAMING READINESS","streamingReadiness"), summaryScores.streamingReadiness, summaryLabel("SONIC SOUNDPRINT","sonicSoundprint"), summaryScores.sonicSoundprint],
+      [summaryLabel("STRUCTURAL ENGAGEMENT","structuralEngagement"), summaryScores.compositionalDepth, summaryLabel("COMPOSITIONAL DEPTH","compositionalDepth"), critique?.musicTheory?.score ?? 75],
     ];
 
     ws.mergeCells("B8:G8");
@@ -2409,7 +2422,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
         // without their own applicable flag. Checking only the child would export that 0 as a
         // real failure. Either parent or child N/A therefore exports as N/A.
         const exportScore = diagnosticMud ? "DIAGNOSTIC ONLY" :
-          m.applicable === false || realSub?.applicable === false ? "N/A" : subScore;
+          m.applicable === false || realSub?.applicable === false ? "N/A" : realSub?.assessmentStatus==="LIMITED_EVIDENCE"?`${realSub.proposedScore} (provisional; contribution ${subScore})`:subScore;
         addSubRow(param.name + (m.id === "dna-tension" ? (idx===0 ? " — same judgment as Dynamic Modulation" : " — same judgment as Climax Trajectory") : ""), exportScore, (subText || "").replace(/\n/g, " ").replace(/(\d+\s*)?[+-]\s*\d+\s*points?:\s*/gi, ""));
       });
     });
@@ -2830,21 +2843,21 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     theory: { parent: "musicTheorySubs", fields: ["chordDynamics", "harmonicVariety", "formAndStructure"] },
   };
 
-  const getRealSubMetric = (critiqueData: any, id: string, index: number): { score: number; commentary: string; applicable?: boolean; scoringStatus?: string } | null => {
+  const getRealSubMetric = (critiqueData: any, id: string, index: number): { score: number; commentary: string; applicable?: boolean; scoringStatus?: string; assessmentStatus?: string; proposedScore?: number } | null => {
     if (id === "readiness") {
       const entry = READINESS_MIXED_MAP[index];
       if (!entry) return null;
       if (entry.call === 1 && critiqueData?.subMetricsCall1) {
         const data = critiqueData.subMetricsCall1[entry.field];
         if (data && typeof data.score === "number") {
-          return { score: data.score, commentary: data.commentary || "", applicable: data.applicable };
+          return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:isCalibrationV2(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:isCalibrationV2(critiqueData)?data.calibrationProposedScore:undefined };
         }
       }
       if (entry.call === 3 && critiqueData?.subMetricsCall3) {
         const parentData = entry.parent ? critiqueData.subMetricsCall3[entry.parent] : critiqueData.subMetricsCall3;
         const data = parentData ? parentData[entry.field] : null;
         if (data && typeof data.score === "number") {
-          return { score: data.score, commentary: data.commentary || "", applicable: data.applicable };
+          return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:isCalibrationV2(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:isCalibrationV2(critiqueData)?data.calibrationProposedScore:undefined };
         }
       }
       return null;
@@ -2854,7 +2867,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       const fieldName = fields[index];
       const data = fieldName ? critiqueData.subMetricsCall1[fieldName] : null;
       if (data && (typeof data.score === "number" || data.scoringStatus === MUD_DIAGNOSTIC_STATUS)) {
-        return { score: typeof data.score === "number" ? data.score : 0, commentary: data.commentary || "", applicable: data.applicable, scoringStatus: data.scoringStatus };
+        return { score: typeof data.score === "number" ? data.score : 0, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:isCalibrationV2(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:isCalibrationV2(critiqueData)?data.calibrationProposedScore:undefined, scoringStatus: data.scoringStatus };
       }
     }
     const call2Entry = CALL2_FIELD_MAP[id];
@@ -2863,7 +2876,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       const fieldName = call2Entry.fields[index];
       const data = parentData && fieldName ? parentData[fieldName] : null;
       if (data && typeof data.score === "number") {
-        return { score: data.score, commentary: data.commentary || "", applicable: data.applicable };
+        return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:isCalibrationV2(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:isCalibrationV2(critiqueData)?data.calibrationProposedScore:undefined };
       }
     }
     const call3Entry = CALL3_FIELD_MAP[id];
@@ -2872,7 +2885,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       const fieldName = call3Entry.fields[index];
       const data = parentData && fieldName ? parentData[fieldName] : null;
       if (data && typeof data.score === "number") {
-        return { score: data.score, commentary: data.commentary || "", applicable: data.applicable };
+        return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:isCalibrationV2(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:isCalibrationV2(critiqueData)?data.calibrationProposedScore:undefined };
       }
     }
     return null;
@@ -4331,6 +4344,10 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                 if (diagnosticMud) {
                   ringColor = "#64748b";
                   statusLabel = "DIAGNOSTIC ONLY";
+                } else if(realSub?.assessmentStatus==="LIMITED_EVIDENCE"){
+                  ringColor="#64748b";statusLabel="PROVISIONAL ESTIMATE";
+                } else if(isCalibrationV2(critique)&&(!realSub||realSub.assessmentStatus==="UNAVAILABLE")){
+                  ringColor="#64748b";statusLabel="UNAVAILABLE";
                 }
                 let statusColorClass = diagnosticMud ? "text-slate-400" : "text-blue-400";
                 if (statusLabel.toLowerCase().includes("optimal")) {
@@ -4391,7 +4408,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                             />
                           </svg>
                           <span className="absolute font-mono font-black text-white text-base select-none">
-                            {diagnosticMud ? "—" : realSub?.applicable === false ? "N/A" : subScore}
+                            {diagnosticMud ? "—" : realSub?.applicable === false ? "N/A" : realSub?.assessmentStatus==="LIMITED_EVIDENCE" ? realSub.proposedScore : isCalibrationV2(critique)&&!realSub ? "—" : subScore}
                           </span>
                         </div>
 
@@ -5958,6 +5975,13 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
 
   return (
     <div className="flex flex-col gap-6" id="critique-display-container">
+      {isCalibrationV2(critique)&&<section className="rounded-xl border border-white/10 bg-[#11131A] p-4 text-xs text-slate-300" aria-label="Scoring evidence status">
+        <h3 className="text-sm font-semibold text-white mb-2">Scoring evidence status</h3>
+        <p>Provisional estimates are not confirmed quality judgments. The original estimate and bounded contribution are shown in the full report; existing weights are preserved.</p>
+        {Object.entries(calibrationCounts).map(([call,v])=><p key={call} className="mt-1">Call {call}: {v.supported} supported · {v.provisional} provisional · {v.unavailable} unavailable · {v.notApplicable} not applicable · {v.accepted} with accepted evidence.</p>)}
+        {Object.entries(calibrationCompositeStatuses).map(([key,v])=><p key={key} className="mt-1">{({streamingReadiness:"Streaming Readiness",sonicSoundprint:"Sonic Soundprint",structuralEngagement:"Structural Engagement",compositionalDepth:"Compositional Depth"} as Record<string,string>)[key]}: {v.status==="PROVISIONAL"?"Provisional":"Supported"} ({v.uncertainWeight.toFixed(0)}% uncertain weight).</p>)}
+        {calibrationRowsForDisplay.some(r=>r.applicable&&r.assessmentStatus==="LIMITED_EVIDENCE")&&<details className="mt-2"><summary className="cursor-pointer">Provisional individual assessments</summary>{calibrationRowsForDisplay.filter(r=>r.applicable&&r.assessmentStatus==="LIMITED_EVIDENCE").map(r=><p key={r.path} className="mt-1">{r.path.split(".").pop()}: {r.proposedScore} estimate; {r.contribution} aggregate contribution.</p>)}</details>}
+      </section>}
       {/* 1. Header Hero Panel */}
       <div className="bg-[#0D0E12] border border-white/15 rounded-3xl p-6 shadow-2xl relative overflow-hidden flex flex-col lg:flex-row lg:items-center justify-between gap-6 ring-1 ring-white/5 mt-[-12px]">
         <div className="absolute top-0 right-0 p-8 opacity-5 pointer-events-none">
@@ -6623,7 +6647,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                 </div>
                 <span className="relative z-10 text-[11px] font-mono text-slate-500 ml-auto">Algorithmic curation & discovery potential</span>
                 <span className="relative z-10 text-[40px] font-black text-white leading-none ml-[24px]" style={{ fontFamily: "Inter, sans-serif" }}>
-                  {realCategoryScores.streamingReadiness}
+                  {realCategoryScores.streamingReadiness}{calibrationCompositeStatuses.streamingReadiness?.status==="PROVISIONAL"&&<small className="block text-[10px] text-slate-300">PROVISIONAL</small>}
                 </span>
               </div>
 
@@ -7265,7 +7289,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                 }`}>
                   <p className="text-[12px] text-slate-400 leading-relaxed font-semibold" style={{ marginBottom: "0px" }}>
                     Audits search duplication risk. Unique titles rank faster; common phrases get buried in search index traffic.
-                    <span className="block mt-1 text-pink-400/90 font-mono text-[10px] uppercase tracking-wider" style={{ marginBottom: "2px" }}>A real score, scored separately - does not factor into your Streaming Readiness total.</span>
+                    <span className="block mt-1 text-pink-400/90 font-mono text-[10px] uppercase tracking-wider" style={{ marginBottom: "2px" }}>Title-text heuristic only — not part of Streaming Readiness. {seoAssessment.note}</span>
                   </p>
                   <span 
                     style={{ paddingTop: "2px" }}
@@ -7280,7 +7304,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
               </div>
 
               <div className="flex-shrink-0 flex items-center justify-center">
-                {critique?.titleSearchability?.applicable === false
+                {!seoAssessment.applicable
                   ? <span className="font-black font-mono text-2xl text-slate-300">N/A</span>
                   : <ScoreCircle
                       score={searchScore}
@@ -7321,7 +7345,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
           </div>
           <span className="relative z-10 text-[11px] font-mono text-slate-500 ml-auto">Technical mix architecture & engineering diagnostics</span>
           <span className="relative z-10 text-[40px] font-black text-white leading-none ml-[24px]" style={{ fontFamily: "Inter, sans-serif" }}>
-            {realCategoryScores.sonicSoundprint}
+            {realCategoryScores.sonicSoundprint}{calibrationCompositeStatuses.sonicSoundprint?.status==="PROVISIONAL"&&<small className="block text-[10px] text-slate-300">PROVISIONAL</small>}
           </span>
         </div>
 
@@ -7955,7 +7979,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
             </div>
             <span className="relative z-10 text-[11px] font-mono text-slate-500 ml-auto">Pacing and dynamics that keep listeners engaged</span>
             <span className="relative z-10 text-[40px] font-black text-white leading-none ml-[24px]" style={{ fontFamily: "Inter, sans-serif" }}>
-              {realCategoryScores.compositionalDepth}
+              {realCategoryScores.compositionalDepth}{calibrationCompositeStatuses.structuralEngagement?.status==="PROVISIONAL"&&<small className="block text-[10px] text-slate-300">PROVISIONAL</small>}
             </span>
           </div>
 
