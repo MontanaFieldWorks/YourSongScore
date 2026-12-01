@@ -1,8 +1,10 @@
 // Normal-analysis scoring audit. No dependency on A2, audio or provider APIs.
-export const CALIBRATION_VERSION = "evidence-calibration-v1";
+export const CALIBRATION_VERSION = "evidence-calibration-v2";
+export const isCalibrationV2 = (c:any):boolean => c?.calibrationAudit?.version===CALIBRATION_VERSION;
+const readableAudit = (c:any):boolean => isCalibrationV2(c)||c?.calibrationAudit?.version==="evidence-calibration-v1";
 type AuditValue = number | null;
 type Stage = { stage: string; score: AuditValue; applicable: boolean; reason: string };
-export type MetricAudit = { path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
+export type MetricAudit = { evidenceFunnel?: EvidenceFunnel; assessmentStatus?: AssessmentStatus; proposedScore?: AuditValue; contribution?: AuditValue; path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
 export type CalibrationAudit = { version: typeof CALIBRATION_VERSION; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
 const numeric = (x: unknown): AuditValue => typeof x === "number" && Number.isFinite(x) ? x : null;
 const text = (x: unknown) => typeof x === "string" ? x.slice(0, 4000) : "";
@@ -60,13 +62,14 @@ export function captureCalibrationStage(c: any, stage: string, reason: string) {
   }
 }
 export function recordCalibrationCap(c: any,path: string,stage: string,reason: string,cap: number) {
+  if(!isCalibrationV2(c))return;
   const row: MetricAudit | undefined = c?.calibrationAudit?.metrics?.[path];
   const v = snapshot(c,path);
   if (row && v) row.stages.push({stage,score:v.score,applicable:v.applicable,reason:reason+"; ceiling="+cap});
 }
 export function getCalibrationAuditRows(c: any) {
   const audit: CalibrationAudit | undefined = c?.calibrationAudit;
-  if (audit?.version !== CALIBRATION_VERSION) return [];
+  if (!readableAudit(c)) return [];
   return Object.values(audit.metrics).map(row => {
     const v = snapshot(c,row.path);
     const first = row.stages[0];
@@ -77,7 +80,7 @@ export function getCalibrationAuditRows(c: any) {
       changes:(row.call===0?"Main-pass provisional assessment; final score uses recomputed children where applicable.\n":"")+(row.stages.map(s=>s.stage+": "+(s.score??"N/A")+" ("+s.reason+")").join("\n") || "NONE"),
       originalCommentary:row.originalCommentary,finalCommentary:c.calibrationParentSummaries?.[row.path] ?? v?.commentary ?? "",
       acceptedStrengths:JSON.stringify(at(c,row.path)?.acceptedStrengths ?? []),acceptedWeaknesses:JSON.stringify(at(c,row.path)?.acceptedWeaknesses ?? []),
-      firstChange:first?.stage ?? "NONE"};
+      firstChange:first?.stage ?? "NONE", assessmentStatus:row.assessmentStatus??"HISTORICAL_OR_NOT_CAPTURED", proposedScore:row.proposedScore??"N/A", contribution:row.contribution??"N/A", evidenceFunnel:row.evidenceFunnel?JSON.stringify(row.evidenceFunnel):"NOT_CAPTURED"};
   });
 }
 
@@ -234,10 +237,74 @@ export function checkMetricEvidence(metric:any, eligible:(e:Evidence)=>boolean=(
   }
   return {score:result,reasons,strengths,weaknesses};
 }
+type AssessmentStatus = "SUPPORTED"|"LIMITED_EVIDENCE"|"UNAVAILABLE"|"NOT_APPLICABLE"|"DIAGNOSTIC_ONLY";
+type FindingDisposition = "STRUCTURE"|"LOCATION"|"CONSEQUENCE"|"CONFIDENCE"|"DEPENDENCY"|"DUPLICATE"|"EXCESS"|"ACCEPTED";
+type FunnelPart = { arrayStatus:"PRESENT"|"EMPTY"|"MISSING_OR_MALFORMED"; received:number; counts:Record<FindingDisposition,number> };
+type EvidenceFunnel = {strengths:FunnelPart;weaknesses:FunnelPart};
+function evidenceDisposition(v:unknown,weakness:boolean):FindingDisposition|"VALID" {
+  if(!v||typeof v!=="object")return "STRUCTURE";
+  const e=v as Evidence;
+  if(!present(e.observation)||!["CLEAR","PROBABLE","UNCERTAIN"].includes(e.confidence)||
+    !Array.isArray(e.sourceNames)||e.sourceNames.length>12||!e.sourceNames.every(n=>present(n,100))||
+    typeof e.lyricPhrase!=="string"||e.lyricPhrase.length>300||
+    (weakness&&(!["MINOR_ISOLATED","NOTICEABLE_LIMITED","RECURRING","STRUCTURAL"].includes(e.severity??"")||
+    !["ISOLATED","REPEATED","THROUGHOUT"].includes(e.recurrence??"")||
+    !["MINOR","NOTICEABLE","MATERIAL","SEVERE"].includes(e.impact??""))))return "STRUCTURE";
+  if(!located(e.location))return "LOCATION";
+  if(!present(e.consequence))return "CONSEQUENCE";
+  if(e.confidence!=="CLEAR")return "CONFIDENCE";
+  return "VALID";
+}
+function funnelPart(raw:unknown,weakness:boolean,eligible:(e:Evidence)=>boolean){
+  const counts:Record<FindingDisposition,number>={STRUCTURE:0,LOCATION:0,CONSEQUENCE:0,CONFIDENCE:0,DEPENDENCY:0,DUPLICATE:0,EXCESS:0,ACCEPTED:0};
+  const values=Array.isArray(raw)?raw:[], accepted:Evidence[]=[],seen=new Set<string>();
+  for(let i=0;i<values.length;i++){
+    const e=values[i] as Evidence;
+    let disposition=i>=12?"EXCESS":evidenceDisposition(e,weakness);
+    if(disposition==="VALID"){
+      if(!eligible(e))disposition="DEPENDENCY";
+      else{
+        // Count the same observation at the same location once, regardless of
+        // variation in phrasing of the consequence or confidence.
+        const key=normalized(e.location)+"|"+normalized(e.observation);
+        if(seen.has(key))disposition="DUPLICATE";
+        else{seen.add(key);accepted.push(e);disposition="ACCEPTED";}
+      }
+    }
+    counts[disposition]++;
+  }
+  const part:FunnelPart={arrayStatus:!Array.isArray(raw)?"MISSING_OR_MALFORMED":values.length?"PRESENT":"EMPTY",received:values.length,counts};
+  return {part,accepted};
+}
+export function evaluateCalibrationV2(metric:any,eligible:(e:Evidence)=>boolean=()=>true){
+  const st=funnelPart(metric?.strengths,false,eligible),wk=funnelPart(metric?.weaknesses,true,eligible);
+  const funnel:EvidenceFunnel={strengths:st.part,weaknesses:wk.part};
+  const original=numeric(metric?.score);
+  const result=checkMetricEvidence({...metric,strengths:st.accepted,weaknesses:wk.accepted});
+  let status:AssessmentStatus=metric?.scoringStatus==="DIAGNOSTIC_ONLY"?"DIAGNOSTIC_ONLY":metric?.applicable===false?"NOT_APPLICABLE":original===null?"UNAVAILABLE":"SUPPORTED";
+  if(status==="SUPPORTED"){
+    const hasStrength=st.accepted.length>0;
+    const meaningful=wk.accepted.filter(e=>e.impact!=="MINOR");
+    // A severe proposed tier needs evidence of corresponding consequence.
+    const supportsLow=original!>=85?true:original!<=58?meaningful.some(e=>e.impact==="SEVERE"&&e.recurrence==="THROUGHOUT"):original!<=71?meaningful.some(e=>e.impact==="MATERIAL"||e.impact==="SEVERE"):meaningful.length>0;
+    const insufficient=(!hasStrength&&!meaningful.length&&wk.accepted.length===0)||(original!>=90&&!hasStrength)||!supportsLow;
+    if(insufficient)status="LIMITED_EVIDENCE";
+    // A genuinely consequential accepted weakness can still constrain the
+    // bounded contribution, even when the original estimate is unsupported.
+    if(status==="LIMITED_EVIDENCE"){
+      const bounded=Math.max(85,Math.min(88,original!));
+      const constrained=checkMetricEvidence({...metric,score:bounded,strengths:st.accepted,weaknesses:wk.accepted});
+      result.score=constrained.score;
+      result.reasons=[...new Set([...result.reasons,...constrained.reasons,"LIMITED_EVIDENCE_BOUNDED_CONTRIBUTION"])];
+    }
+  }
+  return {...result,status,proposedScore:original,funnel};
+}
 function evidenceReviewExplanation(reasons:string[]):string {
   const notes:string[]=[];
-  if(reasons.some(r=>r.startsWith("HIGH_TIER_WITHOUT")))notes.push("The original high assessment lacked a located, corroborated strength, so it was returned to the nearest supported professional tier.");
-  if(reasons.some(r=>r.startsWith("LOW_TIER_WITHOUT")))notes.push("The original adverse assessment lacked a corroborated weakness with a meaningful musical consequence, so it was returned to a professional tier. The original criticism is not an accepted finding.");
+  if(reasons.some(r=>r.startsWith("HIGH_TIER_WITHOUT")))notes.push("The proposed high estimate lacks an eligible located strength.");
+  if(reasons.some(r=>r.startsWith("LOW_TIER_WITHOUT")))notes.push("The proposed adverse estimate lacks eligible consequential evidence. The original criticism is not an accepted finding.");
+  if(reasons.includes("LIMITED_EVIDENCE_BOUNDED_CONTRIBUTION"))notes.push("Limited evidence: the original estimate is provisional. The bounded contribution used in totals is not a confirmed quality judgment.");
   if(reasons.some(r=>r.startsWith("CONSEQUENTIAL_WEAKNESS")))notes.push("The final score reflects the musical consequence and recurrence of retained weaknesses, including distinct affected locations where relevant.");
   return notes.join(" ");
 }
@@ -247,8 +314,10 @@ export function applyCalibrationEvidence(c:any,eligible:(e:Evidence,path:string)
     if(!row.originalTier||row.path.endsWith(".mudPrevention"))continue;
     const metric=at(c,row.path);
     if(!metric)continue;
-    const result=checkMetricEvidence(metric,e=>eligible(e,row.path));
-    if(result.score!==null&&result.score!==metric.score){
+    const result=evaluateCalibrationV2(metric,e=>eligible(e,row.path));
+    row.evidenceFunnel=result.funnel;row.assessmentStatus=result.status;row.proposedScore=result.proposedScore;row.contribution=result.score;
+    metric.calibrationAssessmentStatus=result.status;metric.calibrationProposedScore=result.proposedScore;
+    if(result.score!==null&&(result.score!==metric.score||result.status==="LIMITED_EVIDENCE")){
       metric.score=result.score;
       metric.commentary=(metric.commentary??"")+" Evidence review: "+evidenceReviewExplanation(result.reasons);
       row.stages.push({stage:"SERVER_EVIDENCE",score:result.score,applicable:metric.applicable!==false,reason:result.reasons.join("; ")});
@@ -293,12 +362,12 @@ export function applyCalibrationReconciledEvidence(c:any) {
   c.calibrationAudit.agreement=agreement;
   const allowed=new Set(agreement.sources.filter(x=>x.status==="MODEL_AGREEMENT").map(x=>normalized(x.name)));
   // Derive dependencies only from the run's own inventory, not a global keyword list.
-  const inventory=agreement.sources.map(x=>({key:normalized(x.name),pattern:new RegExp("(?<![\\p{L}\\p{N}_])"+normalized(x.name).replace(/[.*+?^$(){}|[\]\\]/g,"\\$&")+"(?![\\p{L}\\p{N}_])","u")}));
+  const inventory=agreement.sources.map(x=>({key:normalized(x.name),status:x.status,pattern:new RegExp("(?<![\\p{L}\\p{N}_])"+normalized(x.name).replace(/[.*+?^$(){}|[\]\\]/g,"\\$&")+"(?![\\p{L}\\p{N}_])","u")}));
   const lyricDependent=(path:string)=>/\.(?:hookPlacement|syllabicPlacement|poeticBrevity|vocalPocketing|meaningClarity|clicheAvoidance)$/.test(path);
   const eligible=(e:Evidence,path:string)=>{
     const prose=[e.observation,e.consequence];
     const dependencies=new Set(e.sourceNames.map(normalized));
-    for(const source of inventory)if(prose.some(value=>source.pattern.test(normalized(value))))dependencies.add(source.key);
+    for(const source of inventory)if(source.status==="CONTESTED"&&prose.some(value=>source.pattern.test(normalized(value))))dependencies.add(source.key);
     const phrases=e.lyricPhrase?[e.lyricPhrase]:[];
     if(lyricDependent(path))for(const value of prose){
       // Apostrophes inside words are not quotation delimiters.
@@ -314,6 +383,8 @@ export function applyCalibrationReconciledEvidence(c:any) {
     const metric=at(c,row.path);
     if(!metric)continue;
     const contested=[...(Array.isArray(metric.strengths)?metric.strengths.slice(0,12).filter((e:unknown)=>validEvidence(e,false)):[]),...(Array.isArray(metric.weaknesses)?metric.weaknesses.slice(0,12).filter((e:unknown)=>validEvidence(e,true)):[])].filter((e:Evidence)=>!eligible(e,row.path));
+    const unconfirmed=inventory.filter(source=>source.status==="UNCONFIRMED"&&[...(metric.acceptedStrengths??[]),...(metric.acceptedWeaknesses??[])].some((e:Evidence)=>[e.observation,e.consequence].some(value=>source.pattern.test(normalized(value))))).map(source=>source.key);
+    if(unconfirmed.length){metric.calibrationUnconfirmedMentions=unconfirmed;metric.commentary=(metric.commentary??"")+" Source names mentioned incidentally are unconfirmed; only the musical observation is accepted, not the source identity.";}
     if(contested.length){
       metric.commentary=(metric.commentary??"")+" Source/lyric evidence not corroborated across passes; related claims remain uncertain and are not accepted findings.";
       row.stages.push({stage:"MODEL_RECONCILIATION",score:numeric(metric.score),applicable:metric.applicable!==false,reason:"SOURCE_OR_LYRIC_DEPENDENCY_NOT_CORROBORATED; excluded evidence="+contested.length});
@@ -349,7 +420,7 @@ export function summarizeCalibrationParents(c:any) {
      const observed=[strength?"Strength ("+strength.location+"): "+strength.observation:null,weakness?"Weakness ("+weakness.location+"): "+weakness.observation:null].filter(Boolean);
      const audit=c.calibrationAudit.metrics[metricPath(key)] as MetricAudit|undefined;
      const changed=audit?.stages.some(v=>v.score!==audit.mappedScore);
-     return displayName(key)+": "+(observed.length?observed.join("; "):"No corroborated specific finding retained")+(changed?"; scoring adjustment recorded in provenance":"")+".";
+     return displayName(key)+": "+(observed.length?observed.join("; "):"No corroborated specific finding retained")+(metric.calibrationUnconfirmedMentions?.length?"; incidental source identity unconfirmed":"")+(metric.calibrationAssessmentStatus==="LIMITED_EVIDENCE"?"; provisional estimate "+metric.calibrationProposedScore+", aggregate contribution "+metric.score:"")+(changed?"; scoring adjustment recorded in provenance":"")+".";
    });
    c.calibrationParentSummaries[parent]=fragments.join(" ");
  }
