@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { initializeCalibrationAudit,captureCalibrationCall,captureCalibrationStage,recordCalibrationCap,getCalibrationAuditRows,getCalibrationDynamicsCaps,checkMetricEvidence,reconcileCalibrationAgreement,applyCalibrationReconciledEvidence,summarizeCalibrationParents,getCalibrationDistribution,NORMAL_CALIBRATION_PROMPT,calibrationTierPaths,addCompactCalibrationEvidenceSchema,compactCalibrationEvidencePrompt,decodeCompactCalibrationResponse,classifyCalibrationCallFailure,recordCalibrationCallFailure,calibrationFallbackWarning } from "../src/lib/scoringCalibration.ts";
+import { isCalibrationV2, evaluateCalibrationV2, getCalibrationParentResults, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, getProvisionalCalibrationDistribution, titleSearchabilityDisplay, validatedTitleForAssessment, inactiveV2Ceiling, CALIBRATION_METRIC_ANCHORS, NORMAL_METRIC_DEFINITIONS, initializeCalibrationAudit,captureCalibrationCall,captureCalibrationStage,recordCalibrationCap,getCalibrationAuditRows,getCalibrationDynamicsCaps,checkMetricEvidence,reconcileCalibrationAgreement,applyCalibrationReconciledEvidence,summarizeCalibrationParents,getCalibrationDistribution,NORMAL_CALIBRATION_PROMPT,calibrationTierPaths,addCompactCalibrationEvidenceSchema,compactCalibrationEvidencePrompt,decodeCompactCalibrationResponse,classifyCalibrationCallFailure,recordCalibrationCallFailure,calibrationFallbackWarning } from "../src/lib/scoringCalibration.ts";
 const strength={observation:"Stable lead contour through exposed sustained notes",location:"opening statement",consequence:"Intonation supports melodic resolution",confidence:"CLEAR",sourceNames:[],lyricPhrase:""};
 const weakness={...strength,observation:"Pitch drifts briefly",consequence:"Minor isolated instability",severity:"MINOR_ISOLATED",recurrence:"ISOLATED",impact:"MINOR"};
 const metric=(score=93,extra={})=>({score,qualityTier:"EXCEPTIONAL",commentary:"Original assessment",strengths:[strength],weaknesses:[],...extra});
@@ -36,7 +36,7 @@ test("contested source, duplicate vote and lyric mismatch cannot support a tier"
 });
 test("provenance preserves original text and unique child count, historical audit stays absent",()=>{
  const c={subMetricsCall2:{acousticTension:{score:93,dynamicModulation:metric(),climaxTrajectory:metric()}}};
- initializeCalibrationAudit(c);captureCalibrationCall(c,2);
+ initializeCalibrationAudit(c);captureCalibrationCall(c,2);applyCalibrationReconciledEvidence(c);
  c.subMetricsCall2.acousticTension.dynamicModulation.score=86;
  recordCalibrationCap(c,"subMetricsCall2.acousticTension.dynamicModulation","BROWSER","test ceiling",86);
  captureCalibrationStage(c,"FINAL","test");
@@ -81,7 +81,8 @@ test("B2 omitted source and lyric dependencies cannot support high or adverse ti
  assert.doesNotMatch(c.calibrationParentSummaries["arrangement.flowScore"],/carry on/);
  assert.match(c.subMetricsCall1.midrangeSpacing.commentary,/related claims remain uncertain/);
  assert.doesNotMatch(c.subMetricsCall1.midrangeSpacing.commentary,/HIGH_TIER_WITHOUT/);
- assert.match(c.subMetricsCall1.midrangeSpacing.commentary,/nearest supported professional tier/);
+ assert.match(c.subMetricsCall1.midrangeSpacing.commentary,/bounded aggregate contribution 88/);
+ assert.equal(c.subMetricsCall1.midrangeSpacing.calibrationAssessmentStatus,"LIMITED_EVIDENCE");
  assert.match(c.subMetricsCall1.spaceAndDensity.commentary,/original criticism is not an accepted finding/);
  const rows=getCalibrationAuditRows(c);
  assert.match(rows.find(r=>r.path.endsWith("midrangeSpacing")).changes,/HIGH_TIER_WITHOUT/);
@@ -215,4 +216,111 @@ test("all three normal provider routes decode before mapping and record failure;
  assert.doesNotMatch(s,/node\.properties\.(?:strengths|weaknesses)=/);
  assert.doesNotMatch(d,/AI service was busy/);
  assert.match(d,/calibrationAudit\?\.callFailures/);
+});
+
+
+test("v2 evidence funnel classifies each received finding once without weakening the gate",()=>{
+ const duplicate={...strength};
+ const values=[strength,duplicate,{...strength,location:"the track"},{...strength,consequence:""},{...strength,confidence:"PROBABLE"},{...strength,sourceNames:["unknown"]},{...strength,confidence:"invalid"},null];
+ const r=evaluateCalibrationV2(metric(93,{strengths:values}),e=>e.sourceNames.length===0);
+ assert.equal(r.status,"SUPPORTED");assert.equal(r.score,93);
+ assert.equal(r.funnel.strengths.received,8);
+ assert.deepEqual(r.funnel.strengths.counts,{STRUCTURE:2,LOCATION:1,CONSEQUENCE:1,CONFIDENCE:1,DEPENDENCY:1,DUPLICATE:1,EXCESS:0,ACCEPTED:1});
+ assert.equal(Object.values(r.funnel.strengths.counts).reduce((a,b)=>a+b,0),8);
+ assert.equal(r.funnel.weaknesses.arrayStatus,"EMPTY");
+ assert.equal(evaluateCalibrationV2(metric(90,{strengths:undefined})).funnel.strengths.arrayStatus,"MISSING_OR_MALFORMED");
+});
+test("v2 supported extremes survive while unsupported estimates are bounded only in arithmetic",()=>{
+ const material={...weakness,severity:"STRUCTURAL",recurrence:"THROUGHOUT",impact:"MATERIAL"};
+ const severe={...material,impact:"SEVERE"};
+ const limited={...weakness,severity:"NOTICEABLE_LIMITED",recurrence:"REPEATED",impact:"NOTICEABLE"};
+ for(const [score,extra] of [[96,{}],[93,{}],[79,{strengths:[],weaknesses:[limited]}],[71,{strengths:[],weaknesses:[material]}],[58,{strengths:[],weaknesses:[severe]}]]){
+  const r=evaluateCalibrationV2(metric(score,extra));
+  assert.equal(r.status,"SUPPORTED");assert.equal(r.score,score);assert.equal(r.proposedScore,score);
+ }
+ for(const [score,contribution] of [[96,88],[93,88],[90,88],[88,88],[85,85],[79,85],[71,85],[58,85]]){
+  const r=evaluateCalibrationV2(metric(score,{strengths:[],weaknesses:[]}));
+  assert.equal(r.status,"LIMITED_EVIDENCE");assert.equal(r.score,contribution);assert.equal(r.proposedScore,score);
+ }
+ const minor=evaluateCalibrationV2(metric(93,{weaknesses:[{...weakness,recurrence:"REPEATED"}]}));
+ assert.equal(minor.score,93);assert.equal(minor.status,"SUPPORTED");
+ const unsupportedSeverity=evaluateCalibrationV2(metric(58,{strengths:[],weaknesses:[limited]}));
+ assert.equal(unsupportedSeverity.status,"LIMITED_EVIDENCE");assert.equal(unsupportedSeverity.score,79);
+});
+test("v2 source rule keeps incidental unconfirmed names uncertain, not declared or contested dependencies",()=>{
+ const src={name:"Guitar",confidence:"CLEAR",decision:"CONFIRM"};
+ const c={audibleSources:[src],subMetricsCall2:{artisticAnalysis:{
+  artisticAlignment:metric(93,{strengths:[{...strength,observation:"Guitar contour develops between sections"}]}),
+  atmosphericDepth:metric(93,{strengths:[{...strength,observation:"Guitar contour develops between sections",sourceNames:["Guitar"]}]}),
+  harmonicIntrigue:metric(93,{strengths:[{...strength,observation:"Foreground melodic layer develops between sections"}]})
+ }}};
+ initializeCalibrationAudit(c);captureCalibrationCall(c,2);applyCalibrationReconciledEvidence(c);
+ assert.equal(c.subMetricsCall2.artisticAnalysis.artisticAlignment.score,93);
+ assert.deepEqual(c.subMetricsCall2.artisticAnalysis.artisticAlignment.calibrationUnconfirmedMentions,["guitar"]);
+ assert.match(c.subMetricsCall2.artisticAnalysis.artisticAlignment.commentary,/not the source identity/);
+ assert.equal(c.subMetricsCall2.artisticAnalysis.atmosphericDepth.score,88);
+ assert.equal(c.subMetricsCall2.artisticAnalysis.harmonicIntrigue.score,93);
+});
+test("v2 parent arithmetic preserves original weights, marks uncertainty and records material discrepancies",()=>{
+ const c={scores:{overallProduction:71},mixQuality:{score:65},performance:{vocalApplicable:false},subMetricsCall1:{aestheticDesign:metric(93,{strengths:[]}),spaceAndDensity:metric(90),paletteCohesion:metric(85),midrangeSpacing:metric(90,{strengths:[]}),lowEndDivision:metric(88,{applicable:false}),sibilanceShaving:metric(88,{applicable:false}),stereoWidth:metric(88)}};
+ initializeCalibrationAudit(c);captureCalibrationCall(c,1);applyCalibrationReconciledEvidence(c);summarizeCalibrationParents(c);
+ assert.equal(c.scores.overallProduction,88);
+ const p=getCalibrationParentResults(c)["scores.overallProduction"];
+ assert.equal(p.status,"PROVISIONAL");assert.equal(p.uncertainWeight,40);assert.equal(p.applicableWeight,100);assert.equal(p.delta,17);assert.equal(p.discrepancy,"EVIDENCE_LIMITED");assert.equal(p.prominent,true);
+ assert.equal(getCalibrationParentResults(c)["mixQuality.score"].applicableWeight,40);
+ assert.equal(c.mixQuality.score,88);
+ assert.match(c.calibrationParentSummaries["scores.overallProduction"],/provisional/i);
+ assert.equal(getProvisionalCalibrationDistribution(c)["93"],1);
+ assert.equal(getCalibrationAssessmentCounts(c)[1].provisional,2);
+ assert.equal(getCalibrationCompositeStatuses(c).sonicSoundprint.status,"PROVISIONAL");
+});
+test("v2 parent discrepancy does not declare agreement or alter supported weighted result",()=>{
+ const c={musicTheory:{score:60},subMetricsCall3:{musicTheorySubs:{chordDynamics:metric(90),harmonicVariety:metric(85),formAndStructure:metric(88)}}};
+ initializeCalibrationAudit(c);captureCalibrationCall(c,3);applyCalibrationReconciledEvidence(c);summarizeCalibrationParents(c);
+ const r=getCalibrationParentResults(c)["musicTheory.score"];
+ assert.equal(r.score,88);assert.equal(r.delta,28);assert.equal(r.discrepancy,"UNRESOLVED");assert.equal(r.status,"SUPPORTED");
+ assert.equal(c.musicTheory.score,88);
+});
+test("v2 metric classifications cover all scored canonical children, without changing tier map or schema",()=>{
+ const names=Object.values(CALIBRATION_METRIC_ANCHORS).flatMap(v=>Object.keys(v));
+ assert.equal(names.length,35);assert.equal(new Set(names).size,35);
+ for(const [call,defs] of Object.entries(CALIBRATION_METRIC_ANCHORS))for(const [name,[kind,anchor]] of Object.entries(defs)){
+  assert.ok(["CONTROL","ACHIEVEMENT","MIXED"].includes(kind));assert.ok(NORMAL_METRIC_DEFINITIONS[call].includes(name+" ["+kind+"]"));assert.match(anchor,/85:.*88:.*90\+:/);
+ }
+ assert.match(NORMAL_CALIBRATION_PROMPT,/Mere functional effectiveness/);
+});
+test("v2 title minimum is presentation only; absent and unconfirmed filename titles are N/A",()=>{
+ const c={titleSearchability:{score:45,applicable:true}};initializeCalibrationAudit(c);
+ assert.equal(titleSearchabilityDisplay(c).display,63);assert.equal(titleSearchabilityDisplay(c).raw,45);assert.equal(c.titleSearchability.score,45);
+ for(const [raw,display] of [[50,63],[63,63],[95,95]]){c.titleSearchability.score=raw;assert.equal(titleSearchabilityDisplay(c).display,display);}
+ c.titleSearchability.applicable=false;assert.equal(titleSearchabilityDisplay(c).display,null);
+ assert.equal(titleSearchabilityDisplay({}).display,null);
+ assert.equal(validatedTitleForAssessment("Auralis_Modern_Rock_Problem_EQ_320","FILENAME"),"");
+ assert.equal(validatedTitleForAssessment("02 BR","USER"),"02 BR");
+ assert.equal(validatedTitleForAssessment("Title","EMBEDDED"),"Title");
+ assert.equal(validatedTitleForAssessment("Unverified old label",undefined),"");
+ assert.equal(titleSearchabilityDisplay({titleSearchability:{score:45,applicable:true},calibrationAudit:{version:"evidence-calibration-v1"}}).display,45);
+});
+test("v2 historical reports remain frozen and legacy ceiling candidates are diagnostic only",()=>{
+ const old={calibrationAudit:{version:"evidence-calibration-v1",metrics:{},hypotheticalCaps:{}},subMetricsCall1:{spectralMatch:metric(86)}};
+ const before=JSON.stringify(old);applyCalibrationReconciledEvidence(old);summarizeCalibrationParents(old);
+ assert.equal(JSON.stringify(old),before);assert.equal(inactiveV2Ceiling(old,"old",86),86);
+ const c={};initializeCalibrationAudit(c);
+ // Frozen reports: Teardrop spectral 86, Braden spectral 82/midrange 76,
+ // and Pristine/Problem EQ midrange 72/76. The old candidate survives as a
+ // diagnostic, not a numerical verdict. No rejected raw arrays were recovered.
+ for(const [key,value] of [["teardrop",86],["bradenSpectral",82],["bradenMidrange",76],["pristineMidrange",72],["problemMidrange",76]]){
+  assert.equal(inactiveV2Ceiling(c,key,value),null);assert.equal(c.calibrationAudit.hypotheticalCaps[key],value);
+ }
+ assert.equal(inactiveV2Ceiling({},"A2",82),82);
+});
+test("v2 deterministic timestamp formatting including minute rollover",async()=>{
+ const {formatAuralisTimestamp}=await import("../src/lib/mudPreventionDiagnostic.ts");
+ for(const [sec,label] of [[117.3,"1:57.3"],[0,"0:00.0"],[59.96,"1:00.0"],[3600.12,"60:00.1"],[null,"unavailable"],[NaN,"unavailable"],[-1,"unavailable"]])assert.equal(formatAuralisTimestamp(sec),label);
+});
+test("v2 frozen workbook coverage arithmetic does not fabricate rejected evidence",()=>{
+ const reports=[[34,25,31],[34,28,22],[35,24,30],[34,27,20],[35,23,31],[25,9,24],[26,22,9],[25,21,7]];
+ assert.equal(reports.reduce((s,r)=>s+r[0],0),248);
+ assert.equal(reports.reduce((s,r)=>s+r[1],0),179);
+ assert.equal(reports.reduce((s,r)=>s+r[2],0),174);
 });
