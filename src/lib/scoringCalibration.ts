@@ -344,7 +344,7 @@ export function evaluateCalibrationV2(metric:any,eligible:(e:Evidence)=>boolean=
       result.score=constrained.score;
       // A supported consequential ceiling may establish an adverse tier even if the proposed high tier did not have a strength. Retain provisional status when the original low estimate is more extreme than the evidence.
       if(original!>=85&&result.score!==null&&result.score<85&&meaningful.length>0)status="SUPPORTED";
-      result.reasons=[...new Set([...result.reasons,...constrained.reasons,"LIMITED_EVIDENCE_BOUNDED_CONTRIBUTION"])];
+      result.reasons=[...new Set([...result.reasons,...constrained.reasons,...(status==="LIMITED_EVIDENCE"?["LIMITED_EVIDENCE_BOUNDED_CONTRIBUTION"]:[])])];
     }
   }
   return {...result,status,proposedScore:original,funnel};
@@ -533,7 +533,7 @@ export function getCalibrationAssessmentCounts(c:any){
   else if(status==="NOT_APPLICABLE"||status==="DIAGNOSTIC_ONLY")bucket.notApplicable++;
   else bucket.unavailable++;
  }
- for(const n of [1,2,3])if(c?.["subMetricsCall"+n+"Failed"]===true){out[n]??={supported:0,provisional:0,unavailable:0,notApplicable:0,accepted:0};out[n].unavailable=[10,10,16][n-1];}
+ for(const n of [1,2,3])if(c?.["subMetricsCall"+n+"Failed"]===true){out[n]??={supported:0,provisional:0,unavailable:0,notApplicable:0,accepted:0};out[n].unavailable=[9,10,16][n-1];}
  return out;
 }
 export function getCalibrationCompositeStatuses(c:any):Record<string,{status:"SUPPORTED"|"PROVISIONAL";uncertainWeight:number}>{
