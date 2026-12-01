@@ -5,7 +5,7 @@ const readableAudit = (c:any):boolean => isCalibrationV2(c)||c?.calibrationAudit
 type AuditValue = number | null;
 type Stage = { stage: string; score: AuditValue; applicable: boolean; reason: string };
 export type MetricAudit = { evidenceFunnel?: EvidenceFunnel; assessmentStatus?: AssessmentStatus; proposedScore?: AuditValue; contribution?: AuditValue; path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
-export type CalibrationAudit = { version: typeof CALIBRATION_VERSION | "evidence-calibration-v1"; parentResults?:Record<string,CalibrationParentResult>; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
+export type CalibrationAudit = { version: typeof CALIBRATION_VERSION | "evidence-calibration-v1"; parentResults?:Record<string,CalibrationParentResult>; titleSource?:"USER"|"EMBEDDED"|"FILENAME"|"UNKNOWN"; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
 const numeric = (x: unknown): AuditValue => typeof x === "number" && Number.isFinite(x) ? x : null;
 const text = (x: unknown) => typeof x === "string" ? x.slice(0, 4000) : "";
 const at = (root: any, path: string) => path.split(".").reduce((v, key) => v?.[key], root);
@@ -342,6 +342,8 @@ export function evaluateCalibrationV2(metric:any,eligible:(e:Evidence)=>boolean=
       const bounded=Math.max(85,Math.min(88,original!));
       const constrained=checkMetricEvidence({...metric,score:bounded,strengths:st.accepted,weaknesses:wk.accepted});
       result.score=constrained.score;
+      // A supported consequential ceiling may establish an adverse tier even if the proposed high tier did not have a strength. Retain provisional status when the original low estimate is more extreme than the evidence.
+      if(original!>=85&&result.score!==null&&result.score<85&&meaningful.length>0)status="SUPPORTED";
       result.reasons=[...new Set([...result.reasons,...constrained.reasons,"LIMITED_EVIDENCE_BOUNDED_CONTRIBUTION"])];
     }
   }
@@ -361,6 +363,8 @@ export function applyCalibrationEvidence(c:any,eligible:(e:Evidence,path:string)
     if(!row.originalTier||row.path.endsWith(".mudPrevention"))continue;
     const metric=at(c,row.path);
     if(!metric)continue;
+    // Applicability may have changed during independent role reconciliation. An originally N/A placeholder is not a quality estimate.
+    if(metric.applicable!==false&&!row.originalApplicable){metric.score=null;}
     const result=evaluateCalibrationV2(metric,e=>eligible(e,row.path));
     row.evidenceFunnel=result.funnel;row.assessmentStatus=result.status;row.proposedScore=result.proposedScore;row.contribution=result.score;
     metric.calibrationAssessmentStatus=result.status;metric.calibrationProposedScore=result.proposedScore;
@@ -500,7 +504,7 @@ export function refreshCalibrationParents(c:any){
   const m=at(c,row.path);
   if(m?.applicable===false){row.assessmentStatus="NOT_APPLICABLE";row.contribution=null;}
   else if(m?.scoringStatus==="DIAGNOSTIC_ONLY"){row.assessmentStatus="DIAGNOSTIC_ONLY";row.contribution=null;}
-  else if(m){row.contribution=numeric(m.score);}
+  else if(m){row.contribution=numeric(m.score);if(row.contribution===null)row.assessmentStatus="UNAVAILABLE";}
  }
  const results=getCalibrationParentResults(c);
  c.calibrationAudit.parentResults=results;
@@ -518,18 +522,39 @@ export function calibrationParentNote(r:CalibrationParentResult|undefined):strin
  return (r.status==="PROVISIONAL"?"Provisional parent. ":r.status==="UNAVAILABLE"?"Detailed assessment unavailable; any retained main-pass estimate is provisional. ":r.status==="NOT_APPLICABLE"?"Not applicable. ":"")+counts+(r.unavailableCount?"; unavailable weights renormalized where numeric detail exists":"")+"."+discrepancy;
 }
 export function getCalibrationAssessmentCounts(c:any){
- const out:Record<number,{supported:number;provisional:number;unavailable:number;notApplicable:number}>= {};
+ const out:Record<number,{supported:number;provisional:number;unavailable:number;notApplicable:number;accepted:number}>= {};
  for(const row of Object.values(c?.calibrationAudit?.metrics??{}) as MetricAudit[]){
   if(!row.originalTier||row.path.endsWith(".mudPrevention"))continue;
-  const bucket=out[row.call]??={supported:0,provisional:0,unavailable:0,notApplicable:0};
+  const bucket=out[row.call]??={supported:0,provisional:0,unavailable:0,notApplicable:0,accepted:0};
   const status=row.assessmentStatus;
+  if(status!=="NOT_APPLICABLE"&&status!=="DIAGNOSTIC_ONLY"&&((row.evidenceFunnel?.strengths.counts.ACCEPTED??0)+(row.evidenceFunnel?.weaknesses.counts.ACCEPTED??0)>0))bucket.accepted++;
   if(status==="SUPPORTED")bucket.supported++;
   else if(status==="LIMITED_EVIDENCE")bucket.provisional++;
   else if(status==="NOT_APPLICABLE"||status==="DIAGNOSTIC_ONLY")bucket.notApplicable++;
   else bucket.unavailable++;
  }
- for(const n of [1,2,3])if(c?.["subMetricsCall"+n+"Failed"]===true){out[n]??={supported:0,provisional:0,unavailable:0,notApplicable:0};out[n].unavailable=[10,10,16][n-1];}
+ for(const n of [1,2,3])if(c?.["subMetricsCall"+n+"Failed"]===true){out[n]??={supported:0,provisional:0,unavailable:0,notApplicable:0,accepted:0};out[n].unavailable=[10,10,16][n-1];}
  return out;
+}
+export function getCalibrationCompositeStatuses(c:any):Record<string,{status:"SUPPORTED"|"PROVISIONAL";uncertainWeight:number}>{
+ if(!isCalibrationV2(c))return {};
+ const parents=getCalibrationParentResults(c);
+ const uncertain=(p:string)=>parents[p]?.status!=="SUPPORTED"&&parents[p]?.status!=="NOT_APPLICABLE";
+ const childUncertain=(path:string)=>at(c,path)?.calibrationAssessmentStatus!=="SUPPORTED";
+ const flowUncertain=uncertain("arrangement.flowScore");
+ const productionUncertain=uncertain("scores.overallProduction"),engagementUncertain=uncertain("scores.commercialReadiness");
+ // Existing completion-rate heuristic uses 70/20 engagement/production; treat
+ // its whole 40% streaming contribution as uncertain if that input mix is provisional.
+ const completionUncertain=((engagementUncertain?70:0)+(productionUncertain?20:0))/90>=.25;
+ const vocal=c?.performance?.vocalApplicable!==false;
+ const sonicWeight=(uncertain("mixQuality.score")?50:0)+(vocal&&uncertain("performance.vocalScore")?30:0)+(uncertain("performance.instrumentalScore")?20:0);
+ const values:Record<string,number>={
+  streamingReadiness:(completionUncertain?40:0)+(engagementUncertain?30:0),
+  sonicSoundprint:100*sonicWeight/(vocal?100:70),
+  structuralEngagement:(flowUncertain?40:0)+(childUncertain("subMetricsCall2.acousticTension.dynamicModulation")?30:0)+(childUncertain("subMetricsCall2.acousticTension.climaxTrajectory")?30:0),
+  compositionalDepth:uncertain("musicTheory.score")?100:0
+ };
+ return Object.fromEntries(Object.entries(values).map(([key,weight])=>[key,{status:weight>=25?"PROVISIONAL":"SUPPORTED",uncertainWeight:weight}]));
 }
 export function getProvisionalCalibrationDistribution(c:any){
  if(!isCalibrationV2(c))return {};
