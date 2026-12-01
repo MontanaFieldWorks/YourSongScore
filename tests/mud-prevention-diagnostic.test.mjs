@@ -2034,3 +2034,16 @@ test("Auralis reference loudness measures stereo synthetic tones and relative sp
   assert.ok(Math.abs(a.air-b.air)<0.001);
   assert.equal(m.deriveGainInvariantMixCap(0.4,a.air).cap,m.deriveGainInvariantMixCap(0.4,b.air).cap);
 });
+
+test("v2 preserves diagnostic-only mud and routes legacy engineering ceilings to hypothetical audit",async()=>{
+ const {initializeCalibrationAudit,inactiveV2Ceiling}=await import("../src/lib/scoringCalibration.ts");
+ const c={subMetricsCall1:{...fullMix()}};initializeCalibrationAudit(c);
+ const original=computeMixBalanceScore(c.subMetricsCall1);
+ markMudPreventionDiagnosticOnly(c);
+ for(const [key,value] of [["legacyMidrangeFlatnessCeiling",76],["legacyRelativeAirFlatnessCeiling",82],["legacyPeakDensityCeiling",79]]){
+  assert.equal(inactiveV2Ceiling(c,key,value),null);assert.equal(c.calibrationAudit.hypotheticalCaps[key],value);
+ }
+ assert.equal(computeMixBalanceScore(c.subMetricsCall1),original);
+ const source=await readFile("src/App.tsx","utf8");
+ for(const key of ["legacyMidrangeFlatnessCeiling","legacyRelativeAirFlatnessCeiling","legacyPeakDensityCeiling"])assert.ok(source.includes('inactiveV2Ceiling(critique,"'+key+'"'));
+});
