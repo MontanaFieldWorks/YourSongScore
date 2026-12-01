@@ -324,3 +324,14 @@ test("v2 frozen workbook coverage arithmetic does not fabricate rejected evidenc
  assert.equal(reports.reduce((s,r)=>s+r[1],0),179);
  assert.equal(reports.reduce((s,r)=>s+r[2],0),174);
 });
+
+test("v2 supported adverse consequence does not carry a provisional contribution label",()=>{
+ const material={...weakness,severity:"STRUCTURAL",recurrence:"THROUGHOUT",impact:"MATERIAL"};
+ const r=evaluateCalibrationV2(metric(93,{strengths:[],weaknesses:[material]}));
+ assert.equal(r.status,"SUPPORTED");assert.equal(r.score,71);
+ assert.ok(!r.reasons.includes("LIMITED_EVIDENCE_BOUNDED_CONTRIBUTION"));
+});
+test("v2 failed Call 1 count excludes diagnostic-only mud",()=>{
+ const c={subMetricsCall1Failed:true};initializeCalibrationAudit(c);
+ assert.equal(getCalibrationAssessmentCounts(c)[1].unavailable,9);
+});
