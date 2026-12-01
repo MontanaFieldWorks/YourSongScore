@@ -1012,3 +1012,13 @@ test("Stage 3D-2K undefined browser cap is NOT_CAPTURED rather than NONE", () =>
   captureA2SpectralAfterFinish(c, null);
   assert.equal(e.finalScore, null);
 });
+
+test("v2 hypothetical policy leaves A2 provenance score path unchanged",async()=>{
+ const {inactiveV2Ceiling}=await import("../src/lib/scoringCalibration.ts");
+ const c=spectralFixture();
+ assert.equal(inactiveV2Ceiling(c,"legacyRelativeAirFlatnessCeiling",82),82);
+ assert.equal(c.calibrationAudit,undefined);
+ captureA2ServerSpectralScore(c,null);captureA2BeforeClient(c);
+ captureA2SpectralAfterBrowserMix(c,null);captureA2SpectralAfterFinish(c,null);
+ assert.equal(c.subMetricsCall1.a2ScoringProvenance.spectralMatch.finalScore,93);
+});
