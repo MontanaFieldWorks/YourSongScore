@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { isCalibrationV2, evaluateCalibrationV2, getCalibrationParentResults, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, getProvisionalCalibrationDistribution, titleSearchabilityDisplay, validatedTitleForAssessment, inactiveV2Ceiling, CALIBRATION_METRIC_ANCHORS, NORMAL_METRIC_DEFINITIONS, initializeCalibrationAudit,captureCalibrationCall,captureCalibrationStage,recordCalibrationCap,getCalibrationAuditRows,getCalibrationDynamicsCaps,checkMetricEvidence,reconcileCalibrationAgreement,applyCalibrationReconciledEvidence,summarizeCalibrationParents,getCalibrationDistribution,NORMAL_CALIBRATION_PROMPT,calibrationTierPaths,addCompactCalibrationEvidenceSchema,compactCalibrationEvidencePrompt,decodeCompactCalibrationResponse,classifyCalibrationCallFailure,recordCalibrationCallFailure,calibrationFallbackWarning } from "../src/lib/scoringCalibration.ts";
+import { getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, isCalibrationV2, evaluateCalibrationV2, getCalibrationParentResults, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, getProvisionalCalibrationDistribution, titleSearchabilityDisplay, validatedTitleForAssessment, inactiveV2Ceiling, CALIBRATION_METRIC_ANCHORS, NORMAL_METRIC_DEFINITIONS, initializeCalibrationAudit,captureCalibrationCall,captureCalibrationStage,recordCalibrationCap,getCalibrationAuditRows,getCalibrationDynamicsCaps,checkMetricEvidence,reconcileCalibrationAgreement,applyCalibrationReconciledEvidence,summarizeCalibrationParents,getCalibrationDistribution,NORMAL_CALIBRATION_PROMPT,calibrationTierPaths,addCompactCalibrationEvidenceSchema,compactCalibrationEvidencePrompt,decodeCompactCalibrationResponse,classifyCalibrationCallFailure,recordCalibrationCallFailure,calibrationFallbackWarning } from "../src/lib/scoringCalibration.ts";
 const strength={observation:"Stable lead contour through exposed sustained notes",location:"opening statement",consequence:"Intonation supports melodic resolution",confidence:"CLEAR",sourceNames:[],lyricPhrase:""};
 const weakness={...strength,observation:"Pitch drifts briefly",consequence:"Minor isolated instability",severity:"MINOR_ISOLATED",recurrence:"ISOLATED",impact:"MINOR"};
 const metric=(score=93,extra={})=>({score,qualityTier:"EXCEPTIONAL",commentary:"Original assessment",strengths:[strength],weaknesses:[],...extra});
@@ -272,7 +272,7 @@ test("v2 parent arithmetic preserves original weights, marks uncertainty and rec
  assert.match(c.calibrationParentSummaries["scores.overallProduction"],/provisional/i);
  assert.equal(getProvisionalCalibrationDistribution(c)["93"],1);
  assert.equal(getCalibrationAssessmentCounts(c)[1].provisional,2);
- assert.equal(getCalibrationCompositeStatuses(c).sonicSoundprint.status,"PROVISIONAL");
+ assert.equal(getCalibrationCompositeStatuses(c).sonicSoundprint.status,"UNAVAILABLE"); // required instrumental detail is absent
 });
 test("v2 parent discrepancy does not declare agreement or alter supported weighted result",()=>{
  const c={musicTheory:{score:60},subMetricsCall3:{musicTheorySubs:{chordDynamics:metric(90),harmonicVariety:metric(85),formAndStructure:metric(88)}}};
@@ -333,5 +333,62 @@ test("v2 supported adverse consequence does not carry a provisional contribution
 });
 test("v2 failed Call 1 count excludes diagnostic-only mud",()=>{
  const c={subMetricsCall1Failed:true};initializeCalibrationAudit(c);
- assert.equal(getCalibrationAssessmentCounts(c)[1].unavailable,9);
+ assert.equal(getCalibrationAssessmentCounts(c)[1].unavailable,7);
+ assert.equal(getCalibrationAssessmentCounts(c)[1].unknownApplicability,2);
+});
+
+test("F1 fractional uncertainty propagates actual child weight, not parent status",()=>{
+ const c={performance:{vocalApplicable:false},subMetricsCall2:{acousticTension:{dynamicModulation:metric(90),climaxTrajectory:metric(90)}},subMetricsCall3:{compositionFlowSubs:{structuralBuild:metric(93,{strengths:[]}),melodicTension:metric(90),hookPlacement:metric(90),sectionalContrast:metric(90)}}};
+ initializeCalibrationAudit(c);captureCalibrationCall(c,2);captureCalibrationCall(c,3);applyCalibrationReconciledEvidence(c);summarizeCalibrationParents(c);
+ const p=getCalibrationParentResults(c)["arrangement.flowScore"];
+ assert.equal(p.status,"PROVISIONAL");assert.equal(p.uncertainWeight,25);
+ const category=getCalibrationCompositeStatuses(c).structuralEngagement;
+ assert.equal(category.uncertainWeight,10);assert.equal(category.status,"SUPPORTED");
+ c.subMetricsCall2.acousticTension.dynamicModulation.calibrationAssessmentStatus="LIMITED_EVIDENCE";
+ assert.equal(getCalibrationCompositeStatuses(c).structuralEngagement.uncertainWeight,40);
+ assert.equal(getCalibrationCompositeStatuses(c).structuralEngagement.status,"PROVISIONAL");
+});
+test("F4 Streaming and Commercial Impact use their own fractional dependencies",()=>{
+ const c={subMetricsCall1:{aestheticDesign:metric(93,{strengths:[]}),spaceAndDensity:metric(90),paletteCohesion:metric(90),dynamicVariety:metric(90),spectralMatch:metric(90)},subMetricsCall3:{compositionFlowSubs:{hookPlacement:metric(90),sectionalContrast:metric(90)}}};
+ initializeCalibrationAudit(c);captureCalibrationCall(c,1);captureCalibrationCall(c,3);applyCalibrationReconciledEvidence(c);
+ const a=getCalibrationCompositeStatuses(c);
+ assert.equal(a.commercialImpact.uncertainWeight,8);
+ assert.ok(Math.abs(a.streamingReadiness.uncertainWeight-40*20*.4/90)<1e-9);
+ assert.equal(a.commercialImpact.status,"SUPPORTED");
+ c.subMetricsCall3.compositionFlowSubs.hookPlacement.calibrationAssessmentStatus="LIMITED_EVIDENCE";
+ const b=getCalibrationCompositeStatuses(c);
+ assert.equal(b.commercialImpact.uncertainWeight,56);
+ assert.ok(Math.abs(b.streamingReadiness.uncertainWeight-(40*(70*.6+20*.4)/90+30*.6))<1e-9);
+});
+test("F3 failed calls use canonical metric paths and known applicability, not fixed totals",()=>{
+ const c={performance:{vocalApplicable:false},lyricalImpact:{applicable:false},subMetricsCall1Failed:true,subMetricsCall2Failed:true,subMetricsCall3Failed:true};
+ initializeCalibrationAudit(c);
+ const a=getCalibrationAssessmentCounts(c);
+ assert.deepEqual([a[1].unavailable,a[1].notApplicable,a[1].unknownApplicability],[7,1,1]);
+ assert.deepEqual([a[2].unavailable,a[2].notApplicable,a[2].unknownApplicability],[7,3,0]);
+ assert.deepEqual([a[3].unavailable,a[3].notApplicable,a[3].unknownApplicability],[11,5,0]);
+ c.performance.vocalApplicable=true;c.lyricalImpact.applicable=false;
+ const b=getCalibrationAssessmentCounts(c);
+ assert.deepEqual([b[3].unavailable,b[3].notApplicable,b[3].unknownApplicability],[13,2,1]);
+ assert.equal(b[2].notApplicable,2);
+});
+test("F2 unavailable detailed judgments cannot become numerical fallback report scores",()=>{
+ const c={scores:{overallProduction:75},arrangement:{flowScore:75},subMetricsCall1Failed:true,subMetricsCall3Failed:true,subMetricsCall2Failed:true,liveMetrics:{calculatedDynamicModulationScore:99}};
+ initializeCalibrationAudit(c);
+ assert.equal(getCalibrationReportScore(c,"scores.overallProduction"),null);
+ assert.equal(getCalibrationReportScore(c,"arrangement.flowScore"),null);
+ assert.equal(getCalibrationReportScore(c,"subMetricsCall2.acousticTension.dynamicModulation"),null);
+ assert.equal(weightedAvailableReportScore([[90,40],[null,60]]),null);
+ assert.equal(weightedAvailableReportScore([[75,40],[75,60]]),75);
+ assert.equal(weightedAvailableReportScore([[88,50],[91,20]]),89);
+ assert.equal(getCalibrationCompositeStatuses(c).structuralEngagement.status,"UNAVAILABLE");
+});
+test("F5 platform title provenance and three separate score views",()=>{
+ assert.equal(validatedTitleForAssessment("Actual title","PLATFORM"),"Actual title");
+ const c={subMetricsCall1:{aestheticDesign:metric(93,{strengths:[]}),spaceAndDensity:metric(90),paletteCohesion:metric(85,{strengths:[]}),mudPrevention:metric(79),sibilanceShaving:metric(88,{applicable:false})}};
+ initializeCalibrationAudit(c);captureCalibrationCall(c,1);applyCalibrationReconciledEvidence(c);summarizeCalibrationParents(c);
+ const v=getCalibrationScoreViews(c);
+ assert.deepEqual(v.proposed,{"85":1,"90":1,"93":1});
+ assert.deepEqual(v.supported,{"90":1});
+ assert.deepEqual(v.contribution,{"85":1,"88":1,"90":1});
 });
