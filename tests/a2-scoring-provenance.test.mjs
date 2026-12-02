@@ -537,9 +537,9 @@ test("post-A2 Drake streaming-match counterfactual reproduces both final scores 
 test("post-A2 Sonic Soundprint cancellation and Production Index exclusion replay source formulas", () => {
   const display = readFileSync(new URL("../src/components/CritiqueDisplay.tsx", import.meta.url), "utf8");
   const server = readFileSync(new URL("../server.ts", import.meta.url), "utf8");
-  assert.match(display, /critique\?\.mixQuality\?\.score \?\? 75\) \* 0\.50/);
-  assert.match(display, /critique\?\.performance\?\.vocalScore \?\? 75\) \* 0\.30/);
-  assert.match(display, /critique\?\.performance\?\.instrumentalScore \?\? 75\) \* 0\.20/);
+  assert.match(display, /const mixValue=reportScore\("mixQuality\.score",critique\?\.mixQuality\?\.score \?\? 75\);[\s\S]*?vocalApplicable\?Math\.round\(mixValue\*\.50\+vocalValue\*\.30\+instrumentValue\*\.20\)/);
+  assert.match(display, /const vocalValue=reportScore\("performance\.vocalScore",critique\?\.performance\?\.vocalScore \?\? 75\);/);
+  assert.match(display, /const instrumentValue=reportScore\("performance\.instrumentalScore",critique\?\.performance\?\.instrumentalScore \?\? 75\);[\s\S]*?Math\.round\(mixValue\*\(\.50\/\.70\)\+instrumentValue\*\(\.20\/\.70\)\)/);
   assert.match(server, /\[c1Ready\.aestheticDesign\?\.score, 40\]/);
   assert.match(server, /\[c1Ready\.spaceAndDensity\?\.score, 35\]/);
   assert.match(server, /\[c1Ready\.paletteCohesion\?\.score, 25\]/);
