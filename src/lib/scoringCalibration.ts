@@ -5,7 +5,7 @@ const readableAudit = (c:any):boolean => isCalibrationV2(c)||c?.calibrationAudit
 type AuditValue = number | null;
 type Stage = { stage: string; score: AuditValue; applicable: boolean; reason: string };
 export type MetricAudit = { evidenceFunnel?: EvidenceFunnel; assessmentStatus?: AssessmentStatus; proposedScore?: AuditValue; contribution?: AuditValue; path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
-export type CalibrationAudit = { version: typeof CALIBRATION_VERSION | "evidence-calibration-v1"; parentResults?:Record<string,CalibrationParentResult>; titleSource?:"USER"|"EMBEDDED"|"FILENAME"|"UNKNOWN"; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
+export type CalibrationAudit = { version: typeof CALIBRATION_VERSION | "evidence-calibration-v1"; parentResults?:Record<string,CalibrationParentResult>; titleSource?:"USER"|"EMBEDDED"|"PLATFORM"|"FILENAME"|"UNKNOWN"; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
 const numeric = (x: unknown): AuditValue => typeof x === "number" && Number.isFinite(x) ? x : null;
 const text = (x: unknown) => typeof x === "string" ? x.slice(0, 4000) : "";
 const at = (root: any, path: string) => path.split(".").reduce((v, key) => v?.[key], root);
@@ -480,7 +480,7 @@ export function getCalibrationParentResults(c:any):Record<string,CalibrationPare
  const result:Record<string,CalibrationParentResult>={};
  for(const [parent,keys] of Object.entries(summaryGroups)){
    const all=keys.map((key,i)=>({key,weight:summaryWeights[parent][i],metric:at(c,metricPath(key)),failed:c?.["subMetricsCall"+key[0]+"Failed"]===true}));
-   const applicable=all.filter(v=>v.failed||v.metric?.applicable!==false);
+   const applicable=all.filter(v=>v.failed?failedMetricApplicability(c,metricPath(v.key))!==false:v.metric?.applicable!==false);
    const available=applicable.filter(v=>!v.failed&&numeric(v.metric?.score)!==null);
    const unavailable=applicable.filter(v=>v.failed||numeric(v.metric?.score)===null);
    const provisional=available.filter(v=>v.metric?.calibrationAssessmentStatus!=="SUPPORTED");
@@ -521,11 +521,29 @@ export function calibrationParentNote(r:CalibrationParentResult|undefined):strin
  const discrepancy=r.discrepancy==="NOT_MATERIAL"?"": " Main-pass "+r.mainScore+" vs weighted detail "+r.score+"; "+(r.discrepancy==="DIRECTION_SUPPORTED"?"accepted child evidence supports the direction of the original judgment, but does not resolve the discrepancy.":r.discrepancy==="EVIDENCE_LIMITED"?"discrepancy evidence-limited.":"discrepancy unresolved.")+(r.prominent?" Large difference requires review.":"");
  return (r.status==="PROVISIONAL"?"Provisional parent. ":r.status==="UNAVAILABLE"?"Detailed assessment unavailable; any retained main-pass estimate is provisional. ":r.status==="NOT_APPLICABLE"?"Not applicable. ":"")+counts+(r.unavailableCount?"; unavailable weights renormalized where numeric detail exists":"")+"."+discrepancy;
 }
+// Use the canonical scored paths, not the transport's auxiliary/diagnostic fields.
+const scoredMetricPaths = (call:number) => (metricGroups[call]??[]).filter(key=>
+ Object.prototype.hasOwnProperty.call(CALIBRATION_METRIC_ANCHORS[call]??{},key.split(".").pop()!));
+function failedMetricApplicability(c:any,path:string):boolean|undefined{
+ const key=path.split(".").pop()!;
+ const vocal=c?.performance?.vocalApplicable, lyrics=c?.lyricalImpact?.applicable;
+ const vocalDependent=["sibilanceShaving","pitchAccuracy","dynamicDelivery","vocalLayerFit","vocalPocketing"].includes(key);
+ const lyricDependent=["syllabicPlacement","poeticBrevity","meaningClarity","clicheAvoidance"].includes(key);
+ if(vocal===false&&(vocalDependent||lyricDependent))return false;
+ if(lyricDependent&&lyrics===false)return false;
+ // Do not infer independent bass/percussion or backing layers from lead vocals.
+ if(key==="lowEndDivision"||key==="vocalLayerFit")return undefined;
+ if(vocalDependent)return vocal===true?true:undefined;
+ if(lyricDependent)return lyrics===true?true:undefined;
+ return true;
+}
 export function getCalibrationAssessmentCounts(c:any){
- const out:Record<number,{supported:number;provisional:number;unavailable:number;notApplicable:number;accepted:number}>= {};
+ type Counts={supported:number;provisional:number;unavailable:number;notApplicable:number;accepted:number;unknownApplicability:number};
+ const out:Record<number,Counts>= {};
+ const empty=():Counts=>({supported:0,provisional:0,unavailable:0,notApplicable:0,accepted:0,unknownApplicability:0});
  for(const row of Object.values(c?.calibrationAudit?.metrics??{}) as MetricAudit[]){
-  if(!row.originalTier||row.path.endsWith(".mudPrevention"))continue;
-  const bucket=out[row.call]??={supported:0,provisional:0,unavailable:0,notApplicable:0,accepted:0};
+  if(!row.originalTier||row.path.endsWith(".mudPrevention")||c?.["subMetricsCall"+row.call+"Failed"]===true)continue;
+  const bucket=out[row.call]??=empty();
   const status=row.assessmentStatus;
   if(status!=="NOT_APPLICABLE"&&status!=="DIAGNOSTIC_ONLY"&&((row.evidenceFunnel?.strengths.counts.ACCEPTED??0)+(row.evidenceFunnel?.weaknesses.counts.ACCEPTED??0)>0))bucket.accepted++;
   if(status==="SUPPORTED")bucket.supported++;
@@ -533,28 +551,69 @@ export function getCalibrationAssessmentCounts(c:any){
   else if(status==="NOT_APPLICABLE"||status==="DIAGNOSTIC_ONLY")bucket.notApplicable++;
   else bucket.unavailable++;
  }
- for(const n of [1,2,3])if(c?.["subMetricsCall"+n+"Failed"]===true){out[n]??={supported:0,provisional:0,unavailable:0,notApplicable:0,accepted:0};out[n].unavailable=[9,10,16][n-1];}
+ for(const n of [1,2,3])if(c?.["subMetricsCall"+n+"Failed"]===true){
+  const bucket=out[n]=empty();
+  for(const key of scoredMetricPaths(n)){
+   const applies=failedMetricApplicability(c,"subMetricsCall"+n+"."+key);
+   if(applies===false)bucket.notApplicable++;
+   else if(applies===true)bucket.unavailable++;
+   else bucket.unknownApplicability++;
+  }
+ }
  return out;
 }
-export function getCalibrationCompositeStatuses(c:any):Record<string,{status:"SUPPORTED"|"PROVISIONAL";uncertainWeight:number}>{
+// Report only: do not assign a numerical estimate when the detailed assessment is
+// unavailable. Existing v1/no-audit presentation remains the caller's legacy path.
+export function getCalibrationReportScore(c:any,path:string):number|null{
+ if(!isCalibrationV2(c))return null;
+ if(Object.prototype.hasOwnProperty.call(summaryGroups,path))return getCalibrationParentResults(c)[path]?.score??null;
+ const call=path.match(/^subMetricsCall([123])\./)?.[1];
+ if(call&&c?.["subMetricsCall"+call+"Failed"]===true)return null;
+ const node=at(c,path);
+ if(node?.applicable===false||node?.scoringStatus==="DIAGNOSTIC_ONLY"||node?.calibrationAssessmentStatus==="UNAVAILABLE")return null;
+ return numeric(node?.score);
+}
+export function weightedAvailableReportScore(parts:Array<[number|null,number]>):number|null{
+ if(!parts.length||parts.some(([score])=>score===null||!Number.isFinite(score)))return null;
+ const weight=parts.reduce((sum,[,w])=>sum+w,0);
+ return weight>0?Math.round(parts.reduce((sum,[v,w])=>sum+v!*w,0)/weight):null;
+}
+export function getCalibrationCompositeStatuses(c:any):Record<string,{status:"SUPPORTED"|"PROVISIONAL"|"UNAVAILABLE";uncertainWeight:number}>{
  if(!isCalibrationV2(c))return {};
  const parents=getCalibrationParentResults(c);
- const uncertain=(p:string)=>parents[p]?.status!=="SUPPORTED"&&parents[p]?.status!=="NOT_APPLICABLE";
- const childUncertain=(path:string)=>at(c,path)?.calibrationAssessmentStatus!=="SUPPORTED";
- const flowUncertain=uncertain("arrangement.flowScore");
- const productionUncertain=uncertain("scores.overallProduction"),engagementUncertain=uncertain("scores.commercialReadiness");
- // Existing completion-rate heuristic uses 70/20 engagement/production; treat
- // its whole 40% streaming contribution as uncertain if that input mix is provisional.
- const completionUncertain=((engagementUncertain?70:0)+(productionUncertain?20:0))/90>=.25;
- const vocal=c?.performance?.vocalApplicable!==false;
- const sonicWeight=(uncertain("mixQuality.score")?50:0)+(vocal&&uncertain("performance.vocalScore")?30:0)+(uncertain("performance.instrumentalScore")?20:0);
- const values:Record<string,number>={
-  streamingReadiness:(completionUncertain?40:0)+(engagementUncertain?30:0),
-  sonicSoundprint:100*sonicWeight/(vocal?100:70),
-  structuralEngagement:(flowUncertain?40:0)+(childUncertain("subMetricsCall2.acousticTension.dynamicModulation")?30:0)+(childUncertain("subMetricsCall2.acousticTension.climaxTrajectory")?30:0),
-  compositionalDepth:uncertain("musicTheory.score")?100:0
+ const share=(p:string)=>{
+  const v=parents[p];
+  return !v?1:v.applicableWeight===0?0:v.uncertainWeight/v.applicableWeight;
  };
- return Object.fromEntries(Object.entries(values).map(([key,weight])=>[key,{status:weight>=25?"PROVISIONAL":"SUPPORTED",uncertainWeight:weight}]));
+ const childShare=(path:string)=>at(c,path)?.calibrationAssessmentStatus==="SUPPORTED"&&getCalibrationReportScore(c,path)!==null?0:1;
+ const flow=share("arrangement.flowScore"),production=share("scores.overallProduction"),engagement=share("scores.commercialReadiness");
+ // Report share of uncertain tiered inputs, not confidence in the heuristic.
+ // Completion's 70:20 input relationship is normalized only for this coverage calculation.
+ const completion=(70*engagement+20*production)/90;
+ const vocal=c?.performance?.vocalApplicable!==false;
+ const sonicWeight=50*share("mixQuality.score")+(vocal?30*share("performance.vocalScore"):0)+20*share("performance.instrumentalScore");
+ const dynamicPath="subMetricsCall2.acousticTension.dynamicModulation",climaxPath="subMetricsCall2.acousticTension.climaxTrajectory";
+ const absent=(...keys:string[])=>keys.some(k=>parents[k]?.score==null);
+ const values:Record<string,[number,boolean]>={
+  streamingReadiness:[40*completion+30*engagement,absent("scores.commercialReadiness","scores.overallProduction")],
+  commercialImpact:[80*engagement+20*production,absent("scores.commercialReadiness","scores.overallProduction")],
+  sonicSoundprint:[100*sonicWeight/(vocal?100:70),absent("mixQuality.score","performance.instrumentalScore",...(vocal?["performance.vocalScore"]:[]))],
+  structuralEngagement:[40*flow+30*childShare(dynamicPath)+30*childShare(climaxPath),absent("arrangement.flowScore")||getCalibrationReportScore(c,dynamicPath)===null||getCalibrationReportScore(c,climaxPath)===null],
+  compositionalDepth:[100*share("musicTheory.score"),absent("musicTheory.score")]
+ };
+ return Object.fromEntries(Object.entries(values).map(([key,[weight,unavailable]])=>[key,{status:unavailable?"UNAVAILABLE":weight>=25-1e-9?"PROVISIONAL":"SUPPORTED",uncertainWeight:weight}]));
+}
+export function getCalibrationScoreViews(c:any){
+ const views={proposed:{} as Record<string,number>,supported:{} as Record<string,number>,contribution:{} as Record<string,number>};
+ if(!isCalibrationV2(c))return views;
+ for(const row of getCalibrationAuditRows(c)){
+  if(!row.applicable||row.originalTier==="NOT_CAPTURED"||!scoredMetricPaths(row.call).some(k=>row.path==="subMetricsCall"+row.call+"."+k)||c?.["subMetricsCall"+row.call+"Failed"]===true)continue;
+  const add=(target:Record<string,number>,v:unknown)=>{if(typeof v==="number"&&Number.isFinite(v))target[String(v)]=(target[String(v)]??0)+1;};
+  add(views.proposed,row.proposedScore);
+  add(views.contribution,row.contribution);
+  if(row.assessmentStatus==="SUPPORTED")add(views.supported,row.finalScore);
+ }
+ return views;
 }
 export function getProvisionalCalibrationDistribution(c:any){
  if(!isCalibrationV2(c))return {};
@@ -567,7 +626,7 @@ export function titleSearchabilityDisplay(c:any):{raw:number|null;display:number
  return {raw,display,applicable:true,note:display!==raw?"Raw "+raw+" · displayed "+display+" (display minimum).":"Raw "+raw+" · displayed "+display+"."};
 }
 export function validatedTitleForAssessment(title:unknown,source:unknown):string{
- return (source==="USER"||source==="EMBEDDED")&&typeof title==="string"?title.trim():"";
+ return (source==="USER"||source==="EMBEDDED"||source==="PLATFORM")&&typeof title==="string"?title.trim():"";
 }
 export function inactiveV2Ceiling(c:any,key:string,value:number|null):number|null{
  if(!isCalibrationV2(c))return value;
