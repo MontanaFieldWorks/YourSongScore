@@ -734,11 +734,12 @@ export function computeCategoryScores(critique: any) {
   const loudnessComplianceScore = ((lufsPass ? 100 : 50) + (lraPass ? 100 : 50)) / 2;
 
   const vocalApplicable = critique?.performance?.vocalApplicable !== false; // default true if field absent (older saved critiques)
-  const sonicCreativeBase = weightedAvailableReportScore([
-    [reportScore("mixQuality.score",critique?.mixQuality?.score ?? 75),50],
-    ...(vocalApplicable?[[reportScore("performance.vocalScore",critique?.performance?.vocalScore ?? 75),30] as [number|null,number]]:[]),
-    [reportScore("performance.instrumentalScore",critique?.performance?.instrumentalScore ?? 75),20],
-  ]);
+  const mixValue=reportScore("mixQuality.score",critique?.mixQuality?.score ?? 75);
+  const vocalValue=reportScore("performance.vocalScore",critique?.performance?.vocalScore ?? 75);
+  const instrumentValue=reportScore("performance.instrumentalScore",critique?.performance?.instrumentalScore ?? 75);
+  const sonicCreativeBase=mixValue===null||instrumentValue===null||(vocalApplicable&&vocalValue===null)?null:
+    vocalApplicable?Math.round(mixValue*.50+vocalValue*.30+instrumentValue*.20):
+    Math.round(mixValue*(.50/.70)+instrumentValue*(.20/.70));
 
   // Sonic Soundprint is specifically the delivered sonic/engineering headline. Preserve
   // the creative mix/performance base, then reflect only the validated technical-finish
@@ -759,11 +760,9 @@ export function computeCategoryScores(critique: any) {
     critique?.subMetricsCall2?.acousticTension?.dynamicModulation?.score ?? critique?.liveMetrics?.calculatedDynamicModulationScore ?? 75);
   const climaxTrajectoryQualityScore = reportScore("subMetricsCall2.acousticTension.climaxTrajectory",
     critique?.subMetricsCall2?.acousticTension?.climaxTrajectory?.score ?? critique?.liveMetrics?.calculatedClimaxTrajectoryScore ?? 75);
-  const scoreCompositionalDepth = weightedAvailableReportScore([
-    [reportScore("arrangement.flowScore",critique?.arrangement?.flowScore ?? 75),40],
-    [dynamicModulationQualityScore,30],
-    [climaxTrajectoryQualityScore,30],
-  ]);
+  const flowValue=reportScore("arrangement.flowScore",critique?.arrangement?.flowScore ?? 75);
+  const scoreCompositionalDepth=flowValue===null||dynamicModulationQualityScore===null||climaxTrajectoryQualityScore===null?null:
+    Math.round(flowValue*.40+dynamicModulationQualityScore*.30+climaxTrajectoryQualityScore*.30);
 
   return {
     streamingReadiness: scoreStreamingReadiness,
@@ -935,10 +934,11 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   }, [critique?.userValence, critique?.userEnergy]);
 
   // --- Spotify Algorithmic Target Matches calculations ---
-  const overallProductionVal = critique?.scores?.overallProduction ?? 75;
-  const commercialReadinessVal = critique?.scores?.commercialReadiness ?? 75;
+  const overallProductionVal = isCalibrationV2(critique)?getCalibrationReportScore(critique,"scores.overallProduction"):critique?.scores?.overallProduction ?? 75;
+  const commercialReadinessVal = isCalibrationV2(critique)?getCalibrationReportScore(critique,"scores.commercialReadiness"):critique?.scores?.commercialReadiness ?? 75;
   
   const baseSkipProb = (() => {
+    if(overallProductionVal===null||commercialReadinessVal===null)return null;
     let liveSkipModifier = 0;
     {
       const calculatedStereoCorrelation = critique?.liveMetrics?.calculatedStereoCorrelation;
@@ -961,12 +961,12 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     return Math.min(85, Math.max(0, 91 - Math.round((commercialReadinessVal * 0.70) + (overallProductionVal * 0.20)) + liveSkipModifier));
   })();
 
-  const completionRateScore = Math.min(100, Math.max(15, 100 - baseSkipProb));
+  const completionRateScore = baseSkipProb===null?null:Math.min(100, Math.max(15, 100 - baseSkipProb));
 
   const realCategoryScores = computeCategoryScores(critique);
 
   const predictedSkipRate = baseSkipProb;
-  const predictedCompletionRate = Math.min(100, Math.max(15, 100 - baseSkipProb));
+  const predictedCompletionRate = completionRateScore;
 
   const flowScoreVal = critique?.arrangement?.flowScore ?? 75;
   const vocalScoreVal = critique?.performance?.vocalScore ?? 75;
@@ -2330,9 +2330,9 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
 
     const aggNoteMap: Record<string, string> = {
       "COMMERCIAL IMPACT":
-        `Weighted aggregate: Engagement Power ${critique?.scores?.commercialReadiness ?? 75} (80%) + ` +
-        `Production Index ${critique?.scores?.overallProduction ?? 75} (20%). ` +
-        `Result: ${aggScoreMap["COMMERCIAL IMPACT"]}.` +
+        `Weighted aggregate: Engagement Power ${isCalibrationV2(critique)?getCalibrationReportScore(critique,"scores.commercialReadiness")??"Unavailable":critique?.scores?.commercialReadiness ?? 75} (80%) + ` +
+        `Production Index ${isCalibrationV2(critique)?getCalibrationReportScore(critique,"scores.overallProduction")??"Unavailable":critique?.scores?.overallProduction ?? 75} (20%). ` +
+        `Result: ${aggScoreMap["COMMERCIAL IMPACT"]??"Unavailable"}.` +
         (getVerifiedProductionFinishCeiling(critique) !== null
           ? ` Multi-signal, server-verified production-finish ceiling: ${getVerifiedProductionFinishCeiling(critique)}; applied only if below the weighted result.`
           : ""),
@@ -6905,11 +6905,11 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                         </div>
                         <div className="flex items-center justify-between text-[13px] font-mono pt-1 border-t border-white/5">
                           <span className="text-slate-400">= Resulting predicted Skip Rate</span>
-                          <span className="text-blue-400 font-bold">{predictedSkipRate}%</span>
+                          <span className="text-blue-400 font-bold">{predictedSkipRate===null?"Unavailable":predictedSkipRate+"%"}</span>
                         </div>
                         <div className="flex items-center justify-between text-[13px] font-mono">
                           <span className="text-slate-400">Completion Rate (100% minus Skip Rate)</span>
-                          <span className="text-cyan-400 font-bold">{predictedCompletionRate}%</span>
+                          <span className="text-cyan-400 font-bold">{predictedCompletionRate===null?"Unavailable":predictedCompletionRate+"%"}</span>
                         </div>
                       </div>
                       <p className="text-[12px] text-slate-500 leading-relaxed mt-3">
@@ -8059,7 +8059,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
 
           <AnimatePresence initial={false}>
             {expandedMetric === "flow" && (() => {
-              const flowScore = Math.round(critique?.arrangement?.flowScore ?? 75);
+              const flowScore = isCalibrationV2(critique)?getCalibrationReportScore(critique,"arrangement.flowScore"):Math.round(critique?.arrangement?.flowScore ?? 75);
               const boundaries = liveMetrics?.calculatedSectionBoundaries ?? [];
               const rawEnvelope = liveMetrics?.calculatedEnergyEnvelope ?? [];
               const totalSec = rawEnvelope.length > 0 ? rawEnvelope[rawEnvelope.length - 1].timeSec : 0;
@@ -8135,7 +8135,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                       <div style={{ fontFamily: "Inter, sans-serif", fontWeight: "bold", color: "#ffffff", fontSize: "16px" }} className="flex items-center gap-2">
                         <span>ARRANGEMENT FLOW &amp; SECTION PACING</span>
                         <span className="text-[11px] font-mono font-bold uppercase px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                          {flowScore >= 80 ? "STRONG MOMENTUM" : flowScore >= 60 ? "BALANCED PACING" : "NEEDS TENSION/RELEASE"}
+                          {flowScore===null?"UNAVAILABLE":flowScore >= 80 ? "STRONG MOMENTUM" : flowScore >= 60 ? "BALANCED PACING" : "NEEDS TENSION/RELEASE"}
                         </span>
                       </div>
                       <span className="text-[12px] font-mono text-slate-400 mt-1 block">
@@ -8144,7 +8144,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                     </div>
                     <div className="flex items-baseline gap-1.5 self-start sm:self-auto bg-amber-500/10 border border-amber-500/30 px-3 py-1.5 rounded-xl font-mono">
                       <span className="text-[12px] text-amber-400 font-semibold uppercase tracking-wider">Flow Score:</span>
-                      <span className="text-lg font-black text-white">{flowScore}</span>
+                      <span className="text-lg font-black text-white">{flowScore??"—"}</span>
                       <span className="text-xs text-amber-400 font-bold">/ 100</span>
                     </div>
                   </div>
@@ -8286,11 +8286,11 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                       <div className="flex items-center justify-between mb-1.5">
                         <span className="text-[12px] font-mono font-bold uppercase tracking-widest text-slate-400">Pacing Coherence</span>
                         <span className="text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400">
-                          {flowScore >= 75 ? "EXCELLENT" : "MODERATE"}
+                          {flowScore===null?"UNAVAILABLE":flowScore >= 75 ? "EXCELLENT" : "MODERATE"}
                         </span>
                       </div>
                       <div className="text-2xl font-black text-white font-mono mt-1">
-                        {flowScore} <span className="text-xs text-slate-500 font-semibold">/ 100</span>
+                        {flowScore??"—"} <span className="text-xs text-slate-500 font-semibold">/ 100</span>
                       </div>
                       <p className="text-[11px] text-slate-300 leading-relaxed mt-2">
                         Overall arrangement rating combining transition impact, structural balance, and dynamic flow.
@@ -8905,7 +8905,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
             {expandedMetric === "climax" && (() => {
               const posRatio = liveMetrics?.calculatedClimaxPositionRatio ?? null;
               const buildDb = liveMetrics?.calculatedClimaxBuildDb ?? null;
-              const climaxScore = climaxTrajectoryQualityScore ?? 75;
+              const climaxScore = isCalibrationV2(critique)?climaxTrajectoryQualityScore:climaxTrajectoryQualityScore ?? 75;
               const rawEnvelope = liveMetrics?.calculatedEnergyEnvelope ?? null;
               const peakDiagnostics = analyzeClimaxPeakCompetition(rawEnvelope);
 
@@ -9294,11 +9294,11 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                       <div className="flex items-center justify-between mb-1.5">
                         <span className="text-[12px] font-mono font-bold uppercase tracking-widest text-slate-400">Climax Trajectory</span>
                         <span className="text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-400">
-                          {climaxScore >= 80 ? "EXCELLENT" : climaxScore >= 65 ? "BALANCED" : "NEEDS ARC"}
+                          {climaxScore===null?"UNAVAILABLE":climaxScore >= 80 ? "EXCELLENT" : climaxScore >= 65 ? "BALANCED" : "NEEDS ARC"}
                         </span>
                       </div>
                       <div className="text-2xl font-black text-white font-mono mt-1">
-                        {climaxScore} <span className="text-xs text-slate-500 font-semibold">/ 100</span>
+                        {climaxScore??"—"} <span className="text-xs text-slate-500 font-semibold">/ 100</span>
                       </div>
                       <p className="text-[11px] text-slate-300 leading-relaxed mt-2">
                         Quality score: Gemini listening tier when available; otherwise a separate DSP fallback (35% peak position, 65% energy build). Neither is a 50/50 blend.
