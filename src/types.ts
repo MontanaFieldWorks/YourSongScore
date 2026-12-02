@@ -383,7 +383,7 @@ export interface StoredTrack {
   critique?: CritiqueData;
   coverArt?: string;
   metaTitle?: string;
-  titleSource?: "USER"|"EMBEDDED"|"FILENAME"|"UNKNOWN";
+  titleSource?: "USER"|"EMBEDDED"|"PLATFORM"|"FILENAME"|"UNKNOWN";
   metaArtist?: string;
   metaGenre?: string;
   // Historical lockers stored seven category scores; current analyses store
