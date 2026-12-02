@@ -3115,7 +3115,7 @@ app.post("/api/critique-spotify", async (req, res) => {
     if(isCalibrationV2(critique)){applyCalibrationReconciledEvidence(critique);refreshCalibrationParents(critique);}
     enforceClassicalInstrumentalSourceNeutrality(critique);
     enforceBlindReportIntegrity(critique, trackName);
-    if(isCalibrationV2(critique))critique.calibrationAudit.titleSource="USER";
+    if(isCalibrationV2(critique))critique.calibrationAudit.titleSource="PLATFORM";
     captureCalibrationStage(critique,"SERVER_FINAL","Parent aggregation, applicability and blind-report integrity");
     summarizeCalibrationParents(critique);
 
