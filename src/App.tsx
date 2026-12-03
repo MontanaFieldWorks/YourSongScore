@@ -14,7 +14,7 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 // Recording-specific scoring authorization has been retired from production.
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
-import { captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
+import { isCalibrationV2, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -226,6 +226,7 @@ export default function App() {
   const [autoStartTrack, setAutoStartTrack] = useState<any | null>(null);
   const [extractedCoverArt, setExtractedCoverArt] = useState<string | null>(null);
   const [extractedTitle, setExtractedTitle] = useState<string | null>(null);
+  const [titleSource,setTitleSource]=useState<"USER"|"EMBEDDED"|"FILENAME"|"UNKNOWN">("UNKNOWN");
   const [extractedArtist, setExtractedArtist] = useState<string | null>(null);
   const [extractedGenre, setExtractedGenre] = useState<string | null>(null);
 
@@ -489,6 +490,8 @@ export default function App() {
   // Engineering Studio, eliminating the separate client->server evidence handoff.
   const applyProductionFinishGuardrail = (critique: CritiqueData, liveMetrics: any): CritiqueData => {
     if (!critique || (!liveMetrics && !validateAuralisNarrativeMeasurements(critique.auralisNarrativeMeasurements))) return critique;
+    // Saved v1 critiques remain frozen; do not replay browser score mutations.
+    if(critique.calibrationAudit?.version==="evidence-calibration-v1")return critique;
     // A validated Worker packet does not require the separate legacy analyzer to succeed.
     liveMetrics = liveMetrics ?? {};
     // Record server-returned child scores before browser corrections, for internal audit only.
@@ -532,7 +535,7 @@ export default function App() {
         : null;
     const candidates = [serverCeiling, locallyCalculatedCeiling]
       .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
-    const ceiling: number | null = candidates.length ? Math.min(...candidates) : null;
+    const ceiling: number | null = inactiveV2Ceiling(critique,"browserProductionFinishCeiling",candidates.length ? Math.min(...candidates) : null);
 
     const fmt = (v: number | undefined, digits = 2) => finite(v) ? v.toFixed(digits) : "N/A";
     const localSummary =
@@ -545,8 +548,9 @@ export default function App() {
     const localIsStricter =
       locallyCalculatedCeiling !== null &&
       (serverCeiling === null || locallyCalculatedCeiling < serverCeiling);
-    const summary =
-      localIsStricter || !hasServerFinishEvidence
+    const summary = isCalibrationV2(critique)
+      ? `Production-finish measurements: crest ${fmt(crest,1)} dB; loudness ${fmt(lufs,1)} LUFS; sub ${fmt(subPct)}%, mid ${fmt(midPct)}%, air ${fmt(airPct)}%. ${flags.length} outlier flags; diagnostic only, no automatic quality penalty.`
+      : localIsStricter || !hasServerFinishEvidence
         ? localSummary
         : String(serverFinishEvidence.summary || localSummary);
 
@@ -667,7 +671,8 @@ export default function App() {
 
     const mixResult = deriveGainInvariantMixCap(midrangeFlatness,relativeAirPct);
     const mixSignals = mixResult.signals;
-    const spectralCap = mixResult.cap;
+    midrangeCap=inactiveV2Ceiling(critique,"legacyMidrangeFlatnessCeiling",midrangeCap);
+    const spectralCap = inactiveV2Ceiling(critique,"legacyRelativeAirFlatnessCeiling",mixResult.cap);
     const appliedMixCaps: string[] = [];
     if (midrangeCap !== null && call1?.midrangeSpacing && typeof call1.midrangeSpacing.score === "number" && call1.midrangeSpacing.score > midrangeCap) {
       call1.midrangeSpacing.score = midrangeCap;
@@ -792,6 +797,11 @@ export default function App() {
       }
     }
 
+    if(isCalibrationV2(critique)){
+      transientPunchCap=inactiveV2Ceiling(critique,"legacyPeakDensityCeiling",transientPunchCap);
+      critique.calibrationAudit!.hypotheticalCaps.formerBrickwallFinishPenalty=brickwallFinishPenalty;
+      brickwallFinishPenalty=0;
+    }
     if (
       transientPunchCap !== null &&
       call3?.instrumentalStagingSubs?.transientPunch &&
@@ -871,8 +881,8 @@ export default function App() {
     if (ceiling === null) {
       captureA2AfterClient(critique, { midrangeCap, spaceDensityCeiling: null });
       captureA2SpectralAfterFinish(critique, null);
+      summarizeCalibrationParents(critique);
       captureCalibrationStage(critique,"BROWSER_FINAL","Browser score aggregation and technical finish modifier");
-    summarizeCalibrationParents(critique);
       return critique;
     }
 
@@ -1136,6 +1146,7 @@ export default function App() {
           coverArt: trackInfo?.coverArt || undefined,
           critique,
           metaTitle: titleToUse,
+          titleSource:critique.calibrationAudit?.titleSource??"UNKNOWN",
           metaArtist: artistName,
           metaGenre: critique.vibe?.genre || undefined,
           metrics: computeCategoryScores(critique)
@@ -1182,6 +1193,7 @@ export default function App() {
     setErrorDetails(null);
     setExtractedCoverArt(null);
     setExtractedTitle(null);
+    setTitleSource("UNKNOWN");
     setExtractedArtist(null);
     setExtractedGenre(null);
     setActiveUploadFile(null);
@@ -1241,6 +1253,7 @@ export default function App() {
           const c = metadata.coverArt || null;
 
           setExtractedTitle(t);
+          setTitleSource(metadata.title?.trim()?"EMBEDDED":"FILENAME");
           setExtractedArtist(a);
           setExtractedGenre(g);
           if (c) {
@@ -1255,6 +1268,7 @@ export default function App() {
           console.warn("Custom WAV binary block reader failed:", err);
           const t = file.name.replace(/\.[^/.]+$/, "");
           setExtractedTitle(t);
+          setTitleSource("FILENAME");
           if (currentUser) {
             saveUploadedTrackToLockerIfLoggedIn(file, t, "Independent Artist", "Unclassified / Demo", null);
           }
@@ -1280,6 +1294,7 @@ export default function App() {
             }
 
             setExtractedTitle(t);
+            setTitleSource(typeof tags.title==="string"&&tags.title.trim()?"EMBEDDED":"FILENAME");
             setExtractedArtist(a);
             setExtractedGenre(g);
             if (c) {
@@ -1294,6 +1309,7 @@ export default function App() {
             console.warn("jsmediatags extraction skipped (or no image found):", err);
             const t = file.name.replace(/\.[^/.]+$/, "");
             setExtractedTitle(t);
+          setTitleSource("FILENAME");
             if (currentUser) {
               saveUploadedTrackToLockerIfLoggedIn(file, t, "Independent Artist", "Unclassified / Demo", null);
             }
@@ -1303,6 +1319,7 @@ export default function App() {
         console.warn("Metadata extractor failed:", err);
         const t = file.name.replace(/\.[^/.]+$/, "");
         setExtractedTitle(t);
+          setTitleSource("FILENAME");
         if (currentUser) {
           saveUploadedTrackToLockerIfLoggedIn(file, t, "Independent Artist", "Unclassified / Demo", null);
         }
@@ -1340,6 +1357,7 @@ export default function App() {
     formData.append("threeX", threeXMode ? "true" : "false");
     if (a2PilotEnabled) formData.append("a2PilotCase", a2PilotCase);
     if (extractedTitle) formData.append("metaTitle", extractedTitle);
+    formData.append("titleSource",titleSource);
     if (extractedArtist) formData.append("metaArtist", extractedArtist);
     if (extractedGenre) formData.append("metaGenre", extractedGenre);
 
@@ -1567,6 +1585,7 @@ export default function App() {
             coverArt: extractedCoverArt || undefined,
             critique: finalCritique,
             metaTitle: titleToUse,
+            titleSource,
             metaArtist: extractedArtist || undefined,
             metaGenre: finalCritique.vibe?.genre || extractedGenre || undefined,
             metrics: computeCategoryScores(finalCritique)
@@ -2231,6 +2250,7 @@ export default function App() {
           formData.append("audio", cachedFile);
           formData.append("threeX", threeXMode ? "true" : "false");
           formData.append("metaTitle", (track as any).metaTitle || track.name);
+          formData.append("titleSource",track.titleSource??"UNKNOWN");
           formData.append("metaArtist", (track as any).metaArtist || "Artist");
           formData.append("metaGenre", (track as any).metaGenre || "Unclassified");
           formData.append("chromagramImage", chromagramImageForGemini || "");
@@ -2311,6 +2331,7 @@ export default function App() {
               url: urlToAnalyze, 
               threeX: threeXMode,
               metaTitle: trackWithMeta.metaTitle || track.name,
+              titleSource:track.titleSource??"UNKNOWN",
               metaArtist: trackWithMeta.metaArtist || "Artist",
               metaGenre: trackWithMeta.metaGenre || (track as any).metaGenre,
               chromagramImage: chromagramImageForGemini,
@@ -3542,9 +3563,10 @@ export default function App() {
                                 type="text"
                                 value={extractedTitle || ""}
                                 placeholder={selectedFile.name.replace(/\.[^/.]+$/, "")}
-                                onChange={(e) => setExtractedTitle(e.target.value)}
+                                onChange={(e) => {setExtractedTitle(e.target.value);setTitleSource("USER");}}
                                 className="bg-[#12141A] border border-white/5 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-blue-500/40 font-medium"
                               />
+                              {titleSource==="FILENAME"&&<span className="text-[10px] text-slate-400">Filename only — edit the title to confirm it for title assessment.</span>}
                             </div>
 
                             <div className="flex flex-col gap-1">

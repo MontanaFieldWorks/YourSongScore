@@ -537,9 +537,9 @@ test("post-A2 Drake streaming-match counterfactual reproduces both final scores 
 test("post-A2 Sonic Soundprint cancellation and Production Index exclusion replay source formulas", () => {
   const display = readFileSync(new URL("../src/components/CritiqueDisplay.tsx", import.meta.url), "utf8");
   const server = readFileSync(new URL("../server.ts", import.meta.url), "utf8");
-  assert.match(display, /critique\?\.mixQuality\?\.score \?\? 75\) \* 0\.50/);
-  assert.match(display, /critique\?\.performance\?\.vocalScore \?\? 75\) \* 0\.30/);
-  assert.match(display, /critique\?\.performance\?\.instrumentalScore \?\? 75\) \* 0\.20/);
+  assert.match(display, /const mixValue=reportScore\("mixQuality\.score",critique\?\.mixQuality\?\.score \?\? 75\);[\s\S]*?vocalApplicable\?Math\.round\(mixValue\*\.50\+vocalValue\*\.30\+instrumentValue\*\.20\)/);
+  assert.match(display, /const vocalValue=reportScore\("performance\.vocalScore",critique\?\.performance\?\.vocalScore \?\? 75\);/);
+  assert.match(display, /const instrumentValue=reportScore\("performance\.instrumentalScore",critique\?\.performance\?\.instrumentalScore \?\? 75\);[\s\S]*?Math\.round\(mixValue\*\(\.50\/\.70\)\+instrumentValue\*\(\.20\/\.70\)\)/);
   assert.match(server, /\[c1Ready\.aestheticDesign\?\.score, 40\]/);
   assert.match(server, /\[c1Ready\.spaceAndDensity\?\.score, 35\]/);
   assert.match(server, /\[c1Ready\.paletteCohesion\?\.score, 25\]/);
@@ -1011,4 +1011,14 @@ test("Stage 3D-2K undefined browser cap is NOT_CAPTURED rather than NONE", () =>
   assert.equal(row(getA2ScoringProvenanceRows(c), SP, "Browser spectral cap candidate"), "NOT_CAPTURED");
   captureA2SpectralAfterFinish(c, null);
   assert.equal(e.finalScore, null);
+});
+
+test("v2 hypothetical policy leaves A2 provenance score path unchanged",async()=>{
+ const {inactiveV2Ceiling}=await import("../src/lib/scoringCalibration.ts");
+ const c=spectralFixture();
+ assert.equal(inactiveV2Ceiling(c,"legacyRelativeAirFlatnessCeiling",82),82);
+ assert.equal(c.calibrationAudit,undefined);
+ captureA2ServerSpectralScore(c,null);captureA2BeforeClient(c);
+ captureA2SpectralAfterBrowserMix(c,null);captureA2SpectralAfterFinish(c,null);
+ assert.equal(c.subMetricsCall1.a2ScoringProvenance.spectralMatch.finalScore,93);
 });
