@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, isCalibrationV2, evaluateCalibrationV2, getCalibrationParentResults, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, getProvisionalCalibrationDistribution, titleSearchabilityDisplay, validatedTitleForAssessment, inactiveV2Ceiling, CALIBRATION_METRIC_ANCHORS, NORMAL_METRIC_DEFINITIONS, initializeCalibrationAudit,captureCalibrationCall,captureCalibrationStage,recordCalibrationCap,getCalibrationAuditRows,getCalibrationDynamicsCaps,checkMetricEvidence,reconcileCalibrationAgreement,applyCalibrationReconciledEvidence,summarizeCalibrationParents,getCalibrationDistribution,NORMAL_CALIBRATION_PROMPT,calibrationTierPaths,addCompactCalibrationEvidenceSchema,compactCalibrationEvidencePrompt,decodeCompactCalibrationResponse,classifyCalibrationCallFailure,recordCalibrationCallFailure,calibrationFallbackWarning } from "../src/lib/scoringCalibration.ts";
+import { getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, isCalibrationV2, isCalibrationV1, isListeningCalibrationV1, usesEvidenceCalibration, hasEvidenceAudit, isFrozenCalibrationReport, evaluateListeningCalibration, evaluateCalibrationV2, getCalibrationParentResults, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, getProvisionalCalibrationDistribution, titleSearchabilityDisplay, validatedTitleForAssessment, inactiveV2Ceiling, CALIBRATION_METRIC_ANCHORS, NORMAL_METRIC_DEFINITIONS, initializeCalibrationAudit as initializeCurrentCalibrationAudit,captureCalibrationCall,captureCalibrationStage,recordCalibrationCap,getCalibrationAuditRows,getCalibrationDynamicsCaps,checkMetricEvidence,reconcileCalibrationAgreement,applyCalibrationReconciledEvidence,summarizeCalibrationParents,getCalibrationDistribution,NORMAL_CALIBRATION_PROMPT,calibrationTierPaths,addCompactCalibrationEvidenceSchema,compactCalibrationEvidencePrompt,decodeCompactCalibrationResponse,classifyCalibrationCallFailure,recordCalibrationCallFailure,calibrationFallbackWarning } from "../src/lib/scoringCalibration.ts";
+// Explicit V2 test fixture; historical numeric regression expectations remain intact.
+const initializeCalibrationAudit=(c)=>{if(!c.calibrationAudit){c.calibrationAudit={version:"evidence-calibration-v2",metrics:{},hypotheticalCaps:{}};captureCalibrationCall(c,0);}};
 const strength={observation:"Stable lead contour through exposed sustained notes",location:"opening statement",consequence:"Intonation supports melodic resolution",confidence:"CLEAR",sourceNames:[],lyricPhrase:""};
 const weakness={...strength,observation:"Pitch drifts briefly",consequence:"Minor isolated instability",severity:"MINOR_ISOLATED",recurrence:"ISOLATED",impact:"MINOR"};
 const metric=(score=93,extra={})=>({score,qualityTier:"EXCEPTIONAL",commentary:"Original assessment",strengths:[strength],weaknesses:[],...extra});
@@ -391,4 +393,70 @@ test("F5 platform title provenance and three separate score views",()=>{
  assert.deepEqual(v.proposed,{"85":1,"90":1,"93":1});
  assert.deepEqual(v.supported,{"90":1});
  assert.deepEqual(v.contribution,{"85":1,"88":1,"90":1});
+});
+
+test("Part A literal version routing: current writer and frozen historical policies",()=>{
+ const c={};initializeCurrentCalibrationAudit(c);
+ assert.equal(c.calibrationAudit.version,"listening-calibration-v1");
+ assert.equal(isListeningCalibrationV1(c),true);assert.equal(isCalibrationV2(c),false);
+ for(const [version,v1,v2,current,frozen,shared,audit] of [
+  ["evidence-calibration-v1",true,false,false,true,false,true],
+  ["evidence-calibration-v2",false,true,false,true,true,true],
+  ["listening-calibration-v1",false,false,true,false,true,true],
+  ["future-unknown",false,false,false,false,false,false],
+  [undefined,false,false,false,false,false,false]]){
+  const x=version?{calibrationAudit:{version,metrics:{},hypotheticalCaps:{}}}:{};
+  assert.deepEqual([isCalibrationV1(x),isCalibrationV2(x),isListeningCalibrationV1(x),isFrozenCalibrationReport(x),usesEvidenceCalibration(x),hasEvidenceAudit(x)],[v1,v2,current,frozen,shared,audit]);
+  if(version){const before=JSON.stringify(x);initializeCurrentCalibrationAudit(x);assert.equal(JSON.stringify(x),before);}
+ }
+});
+test("Part A unsupported estimates preserve all eight tiers in both directions",()=>{
+ for(const score of [96,93,90,88,85,79,71,58]){
+  const x=metric(score,{strengths:[],weaknesses:[]});
+  const r=evaluateListeningCalibration(x);
+  assert.equal(r.status,"LIMITED_EVIDENCE");assert.equal(r.proposedScore,score);assert.equal(r.score,score);
+  assert.ok(r.reasons.includes("LIMITED_EVIDENCE_RAW_ESTIMATE"));
+  assert.ok(!r.reasons.includes("LIMITED_EVIDENCE_BOUNDED_CONTRIBUTION"));
+ }
+ const weak={...weakness,severity:"NOTICEABLE_LIMITED",impact:"NOTICEABLE",recurrence:"REPEATED"};
+ const unsupported=evaluateListeningCalibration(metric(58,{strengths:[],weaknesses:[weak]}));
+ assert.equal(unsupported.status,"LIMITED_EVIDENCE");assert.equal(unsupported.score,58);
+ const material={...weak,severity:"STRUCTURAL",impact:"MATERIAL",recurrence:"THROUGHOUT"};
+ const supported=evaluateListeningCalibration(metric(93,{strengths:[],weaknesses:[material]}));
+ assert.equal(supported.status,"SUPPORTED");assert.equal(supported.score,71);
+ assert.equal(evaluateListeningCalibration(metric(93)).score,93);
+ assert.equal(evaluateListeningCalibration(metric(79,{strengths:[],weaknesses:[weak]})).status,"SUPPORTED");
+ assert.equal(evaluateListeningCalibration(metric(85,{strengths:[{...strength,location:"intro; verse 1; final chorus"}]})).status,"SUPPORTED");
+ assert.equal(evaluateListeningCalibration(metric(85,{strengths:[{...strength,location:"0:15–1:20"}]})).status,"SUPPORTED");
+ assert.equal(evaluateListeningCalibration(metric(85,{strengths:[{...strength,location:"the track"}]})).status,"LIMITED_EVIDENCE");
+ assert.equal(evaluateListeningCalibration(metric(79,{strengths:[],weaknesses:[weak]}),()=>false).score,79);
+ assert.equal(evaluateListeningCalibration(metric(0,{applicable:false})).status,"NOT_APPLICABLE");
+ assert.equal(evaluateListeningCalibration(metric(85,{scoringStatus:"DIAGNOSTIC_ONLY"})).status,"DIAGNOSTIC_ONLY");
+ assert.equal(evaluateListeningCalibration(metric(null)).status,"UNAVAILABLE");
+});
+test("Part A current route reconciles raw estimates with original weights and uncertainty; V2 keeps legacy results",()=>{
+ const fixture=()=>({scores:{overallProduction:70},subMetricsCall1:{aestheticDesign:metric(79,{strengths:[],weaknesses:[]}),spaceAndDensity:metric(90),paletteCohesion:metric(58,{strengths:[],weaknesses:[]})}});
+ const current=fixture();initializeCurrentCalibrationAudit(current);captureCalibrationCall(current,1);applyCalibrationReconciledEvidence(current);summarizeCalibrationParents(current);
+ assert.equal(current.scores.overallProduction,78);
+ const p=getCalibrationParentResults(current)["scores.overallProduction"];
+ assert.equal(p.uncertainWeight,65);assert.equal(p.status,"PROVISIONAL");assert.equal(p.mainScore,70);
+ assert.deepEqual(getCalibrationScoreViews(current).contribution,{"58":1,"79":1,"90":1});
+ assert.match(current.subMetricsCall1.aestheticDesign.commentary,/unchanged aggregate contribution 79/);
+ const historical=fixture();initializeCalibrationAudit(historical);captureCalibrationCall(historical,1);applyCalibrationReconciledEvidence(historical);summarizeCalibrationParents(historical);
+ assert.equal(historical.scores.overallProduction,87);
+ const frozen=JSON.stringify(historical);assert.equal(isFrozenCalibrationReport(historical),true);getCalibrationAuditRows(historical);getCalibrationParentResults(historical);getCalibrationScoreViews(historical);assert.equal(JSON.stringify(historical),frozen);
+ assert.equal(inactiveV2Ceiling(current,"legacy",79),null);
+ current.titleSearchability={score:45,applicable:true};assert.equal(titleSearchabilityDisplay(current).display,63);assert.equal(current.titleSearchability.score,45);
+});
+test("Part A normal prompt is symmetric, metric anchors distinct, historical UI gate and panel deletion retained",async()=>{
+ assert.match(NORMAL_CALIBRATION_PROMPT,/EVERY applicable tiered metric, at every tier/);
+ assert.match(NORMAL_CALIBRATION_PROMPT,/no established finding/);
+ for(const defs of Object.values(CALIBRATION_METRIC_ANCHORS))for(const [,anchor] of Object.values(defs)){
+  assert.doesNotMatch(anchor.split(";")[0],/\bfunctional\b/i);
+ }
+ const a=await readFile("src/App.tsx","utf8"),d=await readFile("src/components/CritiqueDisplay.tsx","utf8");
+ assert.match(a,/if\(isFrozenCalibrationReport\(critique\)\)return critique;/);
+ assert.match(d,/statusLabel=isListeningCalibrationV1\(critique\)\?"ESTIMATE":"PROVISIONAL ESTIMATE"/);
+ assert.match(d,/addWorksheet\("Scoring Provenance"/);
+ assert.doesNotMatch(d,/aria-label="Scoring evidence status"/);
 });

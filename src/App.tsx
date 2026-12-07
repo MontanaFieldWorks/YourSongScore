@@ -14,7 +14,7 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 // Recording-specific scoring authorization has been retired from production.
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
-import { isCalibrationV2, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
+import { isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -490,8 +490,8 @@ export default function App() {
   // Engineering Studio, eliminating the separate client->server evidence handoff.
   const applyProductionFinishGuardrail = (critique: CritiqueData, liveMetrics: any): CritiqueData => {
     if (!critique || (!liveMetrics && !validateAuralisNarrativeMeasurements(critique.auralisNarrativeMeasurements))) return critique;
-    // Saved v1 critiques remain frozen; do not replay browser score mutations.
-    if(critique.calibrationAudit?.version==="evidence-calibration-v1")return critique;
+    // Saved V1 and V2 critiques retain their historical scores and audit.
+    if(isFrozenCalibrationReport(critique))return critique;
     // A validated Worker packet does not require the separate legacy analyzer to succeed.
     liveMetrics = liveMetrics ?? {};
     // Record server-returned child scores before browser corrections, for internal audit only.
@@ -548,7 +548,7 @@ export default function App() {
     const localIsStricter =
       locallyCalculatedCeiling !== null &&
       (serverCeiling === null || locallyCalculatedCeiling < serverCeiling);
-    const summary = isCalibrationV2(critique)
+    const summary = usesEvidenceCalibration(critique)
       ? `Production-finish measurements: crest ${fmt(crest,1)} dB; loudness ${fmt(lufs,1)} LUFS; sub ${fmt(subPct)}%, mid ${fmt(midPct)}%, air ${fmt(airPct)}%. ${flags.length} outlier flags; diagnostic only, no automatic quality penalty.`
       : localIsStricter || !hasServerFinishEvidence
         ? localSummary
@@ -797,7 +797,7 @@ export default function App() {
       }
     }
 
-    if(isCalibrationV2(critique)){
+    if(usesEvidenceCalibration(critique)){
       transientPunchCap=inactiveV2Ceiling(critique,"legacyPeakDensityCeiling",transientPunchCap);
       critique.calibrationAudit!.hypotheticalCaps.formerBrickwallFinishPenalty=brickwallFinishPenalty;
       brickwallFinishPenalty=0;

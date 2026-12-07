@@ -594,7 +594,7 @@ test("malformed or attacker-injected snapshot strings fail closed to NOT_CAPTURE
 test("static integration guard proves pre-reconciliation capture stays on A2 upload route only", async()=>{
   const server=await readFile("server.ts","utf8");
   assert.match(server,/import \{ describeLowEndGateFactors, captureA2OriginalAssertionSnapshot \}/);
-  const inserted=/if \(isA2PilotRequest\(\)\) \{\s*parsedCritique\.a2OriginalAssertionSnapshot = captureA2OriginalAssertionSnapshot\(parsedCritique\);\s*\}\s*reconcileParentScores\(parsedCritique\);\s*if\(isCalibrationV2\(parsedCritique\)\)\{applyCalibrationReconciledEvidence\(parsedCritique\);refreshCalibrationParents\(parsedCritique\);\}/g;
+  const inserted=/if \(isA2PilotRequest\(\)\) \{\s*parsedCritique\.a2OriginalAssertionSnapshot = captureA2OriginalAssertionSnapshot\(parsedCritique\);\s*\}\s*reconcileParentScores\(parsedCritique\);\s*if\(usesEvidenceCalibration\(parsedCritique\)\)\{applyCalibrationReconciledEvidence\(parsedCritique\);refreshCalibrationParents\(parsedCritique\);\}/g;
   assert.equal([...server.matchAll(inserted)].length,1);
   assert.ok(server.indexOf("captureA2OriginalAssertionSnapshot(parsedCritique)")<
     server.indexOf("reconcileParentScores(parsedCritique)"));
