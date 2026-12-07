@@ -1590,7 +1590,6 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const searchScore = seoAssessment.display??0; // 0 is an internal placeholder only; N/A is rendered for absent titles.
   const calibrationCompositeStatuses=getCalibrationCompositeStatuses(critique);
   const calibrationCounts=isCalibrationV2(critique)?getCalibrationAssessmentCounts(critique):{};
-  const calibrationRowsForDisplay=isCalibrationV2(critique)?getCalibrationAuditRows(critique):[];
   const searchLevel = critique?.titleSearchability?.uniquenessLevel ?? "Title assessment unavailable.";
   const searchFeedback = (critique?.titleSearchability?.feedback ?? "No saved title-searchability assessment.")+" "+seoAssessment.note;
 
@@ -5977,13 +5976,6 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
 
   return (
     <div className="flex flex-col gap-6" id="critique-display-container">
-      {isCalibrationV2(critique)&&<section className="rounded-xl border border-white/10 bg-[#11131A] p-4 text-xs text-slate-300" aria-label="Scoring evidence status">
-        <h3 className="text-sm font-semibold text-white mb-2">Scoring evidence status</h3>
-        <p>Provisional estimates are not confirmed quality judgments. The original estimate and bounded contribution are shown in the full report; existing weights are preserved.</p>
-        {Object.entries(calibrationCounts).map(([call,v])=><p key={call} className="mt-1">Call {call}: {v.supported} supported · {v.provisional} provisional · {v.unavailable} unavailable · {v.unknownApplicability} unknown applicability · {v.notApplicable} not applicable · {v.accepted} with accepted evidence.</p>)}
-        {Object.entries(calibrationCompositeStatuses).map(([key,v])=><p key={key} className="mt-1">{({streamingReadiness:"Streaming Readiness",commercialImpact:"Commercial Impact",sonicSoundprint:"Sonic Soundprint",structuralEngagement:"Structural Engagement",compositionalDepth:"Compositional Depth"} as Record<string,string>)[key]}: {v.status==="PROVISIONAL"?"Provisional":v.status==="UNAVAILABLE"?"Unavailable":"Supported"} ({v.uncertainWeight.toFixed(1)}% uncertain tiered-input weight).</p>)}
-        {calibrationRowsForDisplay.some(r=>r.applicable&&r.assessmentStatus==="LIMITED_EVIDENCE")&&<details className="mt-2"><summary className="cursor-pointer">Provisional individual assessments</summary>{calibrationRowsForDisplay.filter(r=>r.applicable&&r.assessmentStatus==="LIMITED_EVIDENCE").map(r=><p key={r.path} className="mt-1">{r.path.split(".").pop()}: {r.proposedScore} estimate; {r.contribution} aggregate contribution.</p>)}</details>}
-      </section>}
       {/* 1. Header Hero Panel */}
       <div className="bg-[#0D0E12] border border-white/15 rounded-3xl p-6 shadow-2xl relative overflow-hidden flex flex-col lg:flex-row lg:items-center justify-between gap-6 ring-1 ring-white/5 mt-[-12px]">
         <div className="absolute top-0 right-0 p-8 opacity-5 pointer-events-none">
