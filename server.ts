@@ -9,7 +9,7 @@ import { GoogleGenAI as A2PilotGoogleGenAI } from "@google/genai-a2-pilot";
 import dotenv from "dotenv";
 import { GENRE_MAP } from "./src/data/musicData";
 import { parseAuralisNarrativePacket, formatAuralisNarrativeContext, selectAuralisHybridInputs, computeMixBalanceScore, markMudPreventionDiagnosticOnly, MUD_DIAGNOSTIC_SCORING_VERSION } from "./src/lib/mudPreventionDiagnostic";
-import { isCalibrationV2, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure } from "./src/lib/scoringCalibration";
+import { usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure } from "./src/lib/scoringCalibration";
 import { captureA2ServerProductionInputs, captureA2ServerMixInputs, captureA2ServerSpectralScore } from "./src/lib/a2ScoringProvenance";
 import { withholdA2RawEvidence, getRestrictedA2RawEvidence } from "./src/lib/a2InternalEvidence";
 import { describeLowEndGateFactors, captureA2OriginalAssertionSnapshot } from "./src/lib/sourceVerificationDiagnostics";
@@ -1453,7 +1453,7 @@ function hasUsableProvidedTitle(title: any): boolean {
 // a third described an entirely a cappella "recreation" of a famous work.
 // This is narrative hygiene, NOT a silent score recalibration.
 function enforceBlindReportIntegrity(critique: any, suppliedTitle: any): void {
-  const titleAvailable = isCalibrationV2(critique)?typeof suppliedTitle==="string"&&!!suppliedTitle.trim():hasUsableProvidedTitle(suppliedTitle);
+  const titleAvailable = usesEvidenceCalibration(critique)?typeof suppliedTitle==="string"&&!!suppliedTitle.trim():hasUsableProvidedTitle(suppliedTitle);
   const call1 = critique?.subMetricsCall1;
   const noTitleNote =
     "Not applicable: no verified song title was supplied. Blind audio analysis cannot infer search ranking or popularity.";
@@ -1584,7 +1584,7 @@ function reconcileParentScores(parsedCritique: any): void {
       ? finishEvidence.ceiling
       : null;
   const finishCeiling = inactiveV2Ceiling(parsedCritique,"serverProductionFinishCeiling",originalFinishCeiling);
-  if(isCalibrationV2(parsedCritique)&&finishEvidence){
+  if(usesEvidenceCalibration(parsedCritique)&&finishEvidence){
     finishEvidence.ceiling=null;
     if(originalFinishCeiling!==null)finishEvidence.summary="Production-finish outlier flags retained as diagnostics only; hypothetical ceiling "+originalFinishCeiling+". No defect-specific score penalty established.";
   }
@@ -2629,11 +2629,11 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       parsedCritique.a2OriginalAssertionSnapshot = captureA2OriginalAssertionSnapshot(parsedCritique);
     }
     reconcileParentScores(parsedCritique);
-    if(isCalibrationV2(parsedCritique)){applyCalibrationReconciledEvidence(parsedCritique);refreshCalibrationParents(parsedCritique);}
+    if(usesEvidenceCalibration(parsedCritique)){applyCalibrationReconciledEvidence(parsedCritique);refreshCalibrationParents(parsedCritique);}
     captureCalibrationStage(parsedCritique,"SERVER_RECONCILIATION","Parent aggregation, applicability and server finish policy");
     enforceClassicalInstrumentalSourceNeutrality(parsedCritique);
     enforceBlindReportIntegrity(parsedCritique, metaTitle);
-    if(isCalibrationV2(parsedCritique))parsedCritique.calibrationAudit.titleSource=["USER","EMBEDDED","FILENAME"].includes(req.body.titleSource)?req.body.titleSource:"UNKNOWN";
+    if(usesEvidenceCalibration(parsedCritique))parsedCritique.calibrationAudit.titleSource=["USER","EMBEDDED","FILENAME"].includes(req.body.titleSource)?req.body.titleSource:"UNKNOWN";
     captureCalibrationStage(parsedCritique,"SERVER_FINAL","Source and blind-report integrity");
     summarizeCalibrationParents(parsedCritique);
 
@@ -2919,11 +2919,11 @@ app.post("/api/critique-url", async (req, res) => {
 
     validateGenrePair(parsedCritique);
     reconcileParentScores(parsedCritique);
-    if(isCalibrationV2(parsedCritique)){applyCalibrationReconciledEvidence(parsedCritique);refreshCalibrationParents(parsedCritique);}
+    if(usesEvidenceCalibration(parsedCritique)){applyCalibrationReconciledEvidence(parsedCritique);refreshCalibrationParents(parsedCritique);}
     captureCalibrationStage(parsedCritique,"SERVER_RECONCILIATION","Parent aggregation, applicability and server finish policy");
     enforceClassicalInstrumentalSourceNeutrality(parsedCritique);
     enforceBlindReportIntegrity(parsedCritique, metaTitle);
-    if(isCalibrationV2(parsedCritique))parsedCritique.calibrationAudit.titleSource=["USER","EMBEDDED","FILENAME"].includes(req.body.titleSource)?req.body.titleSource:"UNKNOWN";
+    if(usesEvidenceCalibration(parsedCritique))parsedCritique.calibrationAudit.titleSource=["USER","EMBEDDED","FILENAME"].includes(req.body.titleSource)?req.body.titleSource:"UNKNOWN";
     captureCalibrationStage(parsedCritique,"SERVER_FINAL","Source and blind-report integrity");
     summarizeCalibrationParents(parsedCritique);
 
@@ -3112,10 +3112,10 @@ app.post("/api/critique-spotify", async (req, res) => {
 
     validateGenrePair(critique);
     reconcileParentScores(critique);
-    if(isCalibrationV2(critique)){applyCalibrationReconciledEvidence(critique);refreshCalibrationParents(critique);}
+    if(usesEvidenceCalibration(critique)){applyCalibrationReconciledEvidence(critique);refreshCalibrationParents(critique);}
     enforceClassicalInstrumentalSourceNeutrality(critique);
     enforceBlindReportIntegrity(critique, trackName);
-    if(isCalibrationV2(critique))critique.calibrationAudit.titleSource="PLATFORM";
+    if(usesEvidenceCalibration(critique))critique.calibrationAudit.titleSource="PLATFORM";
     captureCalibrationStage(critique,"SERVER_FINAL","Parent aggregation, applicability and blind-report integrity");
     summarizeCalibrationParents(critique);
 
