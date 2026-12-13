@@ -703,3 +703,58 @@ test("Phase 1C N5 runtime activation policy requires exact server opt-in",()=>{
  const prior=JSON.stringify(c);initializeCurrentCalibrationAudit(c,isMeasuredScoringEnabled({}));
  assert.equal(JSON.stringify(c),prior);
 });
+
+
+test("Phase 1D local harness uses actual candidate math only after MP3 and identity gates; separate redacted output",async()=>{
+ const html=await readFile(new URL("./auralis-stage2g1-browser-harness.html",import.meta.url),"utf8");
+ const core=html.split("// BEGIN REFERENCE_COLLECTOR_CORE")[1].split("// END REFERENCE_COLLECTOR_CORE")[0];
+ const {collectReferenceBatch}=new Function(core.slice(core.indexOf("\n"))+"\nreturn {collectReferenceBatch};")();
+ const raw=measuredFixture().packet.measurements;
+ const hash=n=>n.toString(16).padStart(64,"0");
+ const header=new Uint8Array(834);header.set([255,251,144,0],0);header.set([255,251,144,0],417);
+ const file=(n,good=true)=>({name:"fixture-"+n+".mp3",size:834,n,bytes:good?header:new Uint8Array(834),
+  measurement:n===2?{...raw,integratedLufs:raw.integratedLufs-6,samplePeakDbfs:raw.samplePeakDbfs-6}:raw});
+ const source=f=>({status:"VERIFIED",format:"UNVERIFIED",encodedSha256:hash(f.n),encodedBytes:f.size});
+ let decoded=0,scored=0,badIdentity=false;
+ const deps={
+  decode:async(f,cb)=>{decoded++;cb(Promise.resolve(source(f)));return {length:raw.sampleCount,numberOfChannels:raw.channelCount,sampleRate:raw.sampleRate,f};},
+  analyze:async(a,signal,cap,timeout,meters,p)=>{assert.equal(cap,128*1024*1024);assert.equal(timeout,30000);assert.equal(meters,true);
+   const id=await p;return {status:"AVAILABLE",identity:{...id,decodedChannelSha256:[hash(100+a.f.n),hash(200+a.f.n)]},
+    evidence:{scoringImpact:"NONE"},spectralProfile:{channelBandPower:Array.from({length:raw.channelCount},()=>raw.bandPowerSharePct),bandEdgesHz:[20,60,250,500,2000,6000,11000,20000]},
+    referenceMeters:{lraAvailability:"AVAILABLE"},measurement:a.f.measurement};},
+  engineering:()=>({}),lineage:()=>({status:"VERIFIED",pcmIdentityStatus:badIdentity?"UNVERIFIED":"VERIFIED",sourceRateStatus:"UNVERIFIED",sourceSampleRate:null,rateRelationship:"SOURCE_RATE_UNVERIFIED"}),
+  execution:()=>({status:"AVAILABLE"}),packet:d=>({encodedSha256:d.identity.encodedSha256,measurements:d.measurement})
+ };
+ const validation={headerRate:async f=>readMeasuredMp3FrameSampleRate(f.bytes),
+  candidate:(family,m,bytes,rate)=>{scored++;return buildMeasuredCandidate(family==="ROCK"?{genre:"Rock",subgenre:"Heritage Rock / Mainstream Rock"}:{genre:"Country",subgenre:"Country Airplay"},m,bytes,true,rate);},
+  encoding:buildEncodingDisclosure};
+ const signal=new AbortController().signal;
+ const run=(files,family="ROCK",mode=validation)=>collectReferenceBatch(files,family,signal,deps,()=>{},mode);
+ let r=await run([file(1),file(2),file(3,false)]);
+ assert.equal(r.schemaVersion,"auralis-measured-validation-v1");
+ assert.equal(r.policy.ownerAttestation,"LOCAL_VALIDATION_CONTROLS_NOT_REFERENCE_MASTERS");
+ assert.equal(r.policy.scoringImpact,"NONE");assert.equal(r.policy.maxFiles,8);
+ assert.equal(r.status,"COMPLETE_WITH_REJECTIONS");assert.equal(decoded,2);assert.equal(scored,2);
+ const [a,b,rejected]=r.records;
+ assert.equal(rejected.reason,"MP3_FRAME_SEQUENCE_REJECTED");
+ assert.equal(a.measuredValidation.familySelection,"MANUAL_NOT_GENRE_CLASSIFICATION");
+ assert.equal(a.measuredValidation.identity,"LOCAL_BROWSER_ONLY_NOT_SERVER_BOUND");
+ assert.equal(a.measuredValidation.interpretation,"REFERENCE_CONFORMANCE_NOT_DEFECT_OR_ARTISTIC_QUALITY");
+ assert.equal(a.measuredValidation.referenceCount,15);
+ assert.deepEqual(scores3(a.measuredValidation.results),scores3(calculateMeasuredScores(raw,buildReferenceModel(refRows("ROCK")))));
+ assert.deepEqual(scores3(a.measuredValidation.results),scores3(b.measuredValidation.results));
+ assert.ok(Math.abs(a.measuredValidation.results.transientPunch.value-b.measuredValidation.results.transientPunch.value)<1e-10);
+ assert.equal(a.measuredValidation.encodingDisclosure.verifiedMp3FrameHeaderSampleRateHz,44100);
+ assert.equal(a.measuredValidation.encodingDisclosure.sourceSampleRateHz,null);
+ assert.doesNotMatch(JSON.stringify(r),/encodedSha256|decodedChannelSha256|[a-f0-9]{64}/);
+ const country=await run([file(4)],"COUNTRY");
+ assert.deepEqual(scores3(country.records[0].measuredValidation.results),scores3(calculateMeasuredScores(raw,buildReferenceModel(refRows("COUNTRY")))));
+ badIdentity=true;const before=scored;r=await run([file(5)]);
+ assert.equal(r.status,"FAILED");assert.equal(scored,before);assert.equal(r.records[0].reason,"IDENTITY_OR_MEASUREMENT_REJECTED");
+ badIdentity=false;r=await run(Array.from({length:9},(_,i)=>file(i+6)));assert.equal(r.status,"INVALID_SELECTION");assert.equal(scored,before);
+ r=await run([file(20)],"ROCK",null);assert.equal(r.schemaVersion,"auralis-reference-collection-v1");assert.equal(r.records[0].measuredValidation,undefined);assert.equal(scored,before);
+ assert.match(html,/const validationMode=new URLSearchParams\(location.search\).get\("phase1d"\)==="1"/);
+ assert.match(html,/if \(validationMode\) \{ \/\* Phase 1D never autoruns/);
+ assert.match(html,/referenceRun.disabled=!allowedHost\|\|referenceAttempted\|\|!referenceConsent.checked/);
+ assert.match(html,/validationMode\?"auralis-validation-":"auralis-reference-"/);
+});
