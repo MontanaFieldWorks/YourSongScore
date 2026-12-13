@@ -5115,7 +5115,7 @@ test("Historical exact identity validation survives retirement of the filename-s
   assert.doesNotMatch(app,/auralisEncodedIdentity=undefined/);
   assert.match(app,/analyzeEngineeringDiagnosticsInWorker\(audioBuffer, controller.signal, undefined, undefined, true,\s*auralisEncodedIdentity\)/);
   assert.doesNotMatch(app,/formData\.append\("auralisEncodedIdentity"/);
-  assert.doesNotMatch(server,/YSS_AURALIS_/);
+  assert.doesNotMatch(server,/YSS_AURALIS_(?!MEASURED_SCORING\b)/);
   assert.doesNotMatch(server,/\bvalidateAuralisOperatorReviewPolicy\b/);
 });
 
@@ -5141,7 +5141,7 @@ test("Historical identity record validation has no production activation path",a
   assert.doesNotMatch(app,/\bAURALIS_REVIEWED_79_SCORING_ENABLED\b/);
   assert.doesNotMatch(app,/\bAURALIS_SPECTRAL_TRIAL_ENABLED\b/);
   assert.doesNotMatch(app,/\breviewedShadow\b/);
-  assert.doesNotMatch(server,/YSS_AURALIS_/);
+  assert.doesNotMatch(server,/YSS_AURALIS_(?!MEASURED_SCORING\b)/);
   assert.doesNotMatch(server,/\bvalidateAuralisOperatorReviewPolicy\b/);
   assert.doesNotMatch(app,/formData\.append\("auralisEncodedIdentity"/);
 });

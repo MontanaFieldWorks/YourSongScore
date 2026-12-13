@@ -480,7 +480,7 @@ test("Phase 1C immutable exact 30 reference population and provenance",()=>{
    assert.ok(validShares(r.bandPowerSharePct));
    assert.ok(Math.abs(r.samplePeakDbfs-r.integratedLufs-r.samplePeakToLoudnessDb)<1e-10);
    assert.ok(Math.abs(r.estimatedEncodedBitrateBps-r.encodedBytes*8/(r.sampleCount/r.sampleRate))<1e-8);
-   assert.ok(!Object.keys(r).some(k=>/sha|hash|path|filename/i.test(k)));
+   assert.deepEqual(Object.keys(r).sort(),["id","family","artist","title","releaseYear","masteringEdition","bandPowerSharePct","loudnessRangeLu","crestFactorDb","integratedLufs","samplePeakDbfs","samplePeakToLoudnessDb","encodedBytes","sampleRate","sampleCount","channelCount","estimatedEncodedBitrateBps"].sort());
  }
  assert.equal(AURALIS_REFERENCE_V1[0].bandPowerSharePct[0],4.041052478419613);
 });
