@@ -460,3 +460,153 @@ test("Part A normal prompt is symmetric, metric anchors distinct, historical UI 
  assert.match(d,/addWorksheet\("Scoring Provenance"/);
  assert.doesNotMatch(d,/aria-label="Scoring evidence status"/);
 });
+
+// Phase 1C: immutable measured reference population; numerical fixtures only, no song runs.
+import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METHODS } from "../src/data/auralisReferenceV1.ts";
+import { buildReferenceModel, calculateMeasuredScores, scoreDistance, scoreScalar, referenceCorridor, quantile7, validShares, resolveMeasuredFamily, buildMeasuredCandidate, finalizeMeasuredScoring, hasMeasuredMp3FrameSequence } from "../src/lib/measuredScoring.ts";
+import { isMeasuredScoringV1, getMeasuredCompositeShares } from "../src/lib/scoringCalibration.ts";
+const refRows=(family)=>AURALIS_REFERENCE_V1.filter(r=>r.family===family);
+const scores3=(s)=>[s.spectralMatch?.score,s.dynamicVariety?.score,s.transientPunch?.score];
+const nestedExpected=[[1,93,90,93],[5,88,88,93],[7,88,88,93],[14,88,93,93],[15,93,85,85],[20,93,93,93],[21,88,93,93],[26,93,85,85],[33,93,90,90],[35,93,93,88],[36,93,93,85],[37,90,90,90],[38,93,90,90],[39,93,90,93],[40,90,85,90],[41,85,90,88],[42,90,93,85],[43,85,93,85],[44,79,93,85],[45,93,85,93],[46,90,85,93],[47,93,90,93],[48,93,88,90],[49,93,93,90],[50,93,93,93],[51,93,85,90],[52,93,93,90],[53,93,90,93],[54,90,90,85],[55,90,93,93]];
+test("Phase 1C immutable exact 30 reference population and provenance",()=>{
+ assert.equal(AURALIS_REFERENCE_VERSION,"auralis-reference-v1");
+ assert.equal(AURALIS_REFERENCE_V1.length,30);
+ assert.deepEqual(AURALIS_REFERENCE_V1.map(r=>r.id),nestedExpected.map(r=>r[0]));
+ assert.equal(refRows("ROCK").length,15);assert.equal(refRows("COUNTRY").length,15);
+ assert.equal(Object.isFrozen(AURALIS_REFERENCE_V1),true);
+ assert.equal(AURALIS_REFERENCE_METHODS.peakBasis,"SAMPLE_PEAK_NOT_TRUE_PEAK");
+ for(const r of AURALIS_REFERENCE_V1){
+   assert.ok(Object.isFrozen(r)&&Object.isFrozen(r.bandPowerSharePct));
+   assert.ok(validShares(r.bandPowerSharePct));
+   assert.ok(Math.abs(r.samplePeakDbfs-r.integratedLufs-r.samplePeakToLoudnessDb)<1e-10);
+   assert.ok(Math.abs(r.estimatedEncodedBitrateBps-r.encodedBytes*8/(r.sampleCount/r.sampleRate))<1e-8);
+   assert.ok(!Object.keys(r).some(k=>/sha|hash|path|filename/i.test(k)));
+ }
+ assert.equal(AURALIS_REFERENCE_V1[0].bandPowerSharePct[0],4.041052478419613);
+});
+test("Phase 1C full reference limits and amended nested leave-one-out 90-score regression",()=>{
+ for(const [family,limits] of [["ROCK",[1.0635894341173076,1.956671006856456,2.1857584843441695,2.889060236103503,3.8588741143580716,4.82868799261264]],["COUNTRY",[0.9292537413339711,1.4143092463742615,1.721643121615937,3.3763397126613532,3.9809015835849086,4.585463454508464]]]){
+   const full=buildReferenceModel(refRows(family));assert.equal(full.referenceCount,15);assert.equal(full.distanceFoldCount,14);
+   scoreDistance(0,full.distance).thresholds.slice(0,6).forEach((t,i)=>assert.ok(Math.abs(t.max-limits[i])<1e-10));
+ }
+ const actual=AURALIS_REFERENCE_V1.map(r=>[r.id,...scores3(calculateMeasuredScores(r,buildReferenceModel(refRows(r.family).filter(x=>x.id!==r.id),true)))]);
+ assert.deepEqual(actual,nestedExpected);
+ assert.equal(actual.flatMap(r=>r.slice(1)).filter(v=>v>=85).length,89);
+ assert.deepEqual([1,2,3].map(i=>actual.filter(r=>r[i]>=88).length),[27,24,23]);
+});
+test("Phase 1C band EQ, codec-air, scalar and gain sensitivity baselines",()=>{
+ const perturb=(r,band,ratio)=>{const a=r.bandPowerSharePct.map((v,i)=>i===band?v*ratio:v);const total=a.reduce((s,v)=>s+v,0);return {...r,bandPowerSharePct:a.map(v=>100*v/total)}};
+ const count=(a)=>[a.filter(x=>x<=85).length,a.filter(x=>x<=79).length];
+ const eq=Object.fromEntries([-9,-6,-3,3,6,9].map(db=>[db,[]]));
+ const plr2=[],plr4=[],lraLow=[],lraHigh=[],codecFull=[[],[]],codecNested=[[],[]];
+ for(const r of AURALIS_REFERENCE_V1){
+   const full=buildReferenceModel(refRows(r.family)),fold=buildReferenceModel(refRows(r.family).filter(x=>x.id!==r.id),true);
+   const original=calculateMeasuredScores(r,fold);
+   for(const db of [-9,-6,-3,3,6,9])for(let band=0;band<7;band++)eq[db].push(calculateMeasuredScores(perturb(r,band,10**(db/10)),fold).spectralMatch.score);
+   plr2.push(calculateMeasuredScores({...r,samplePeakDbfs:r.samplePeakDbfs-2},fold).transientPunch.score);
+   plr4.push(calculateMeasuredScores({...r,samplePeakDbfs:r.samplePeakDbfs-4},fold).transientPunch.score);
+   lraLow.push(calculateMeasuredScores({...r,loudnessRangeLu:r.loudnessRangeLu*.5},fold).dynamicVariety.score);
+   lraHigh.push(calculateMeasuredScores({...r,loudnessRangeLu:r.loudnessRangeLu*1.5},fold).dynamicVariety.score);
+   [.7,.4].forEach((ratio,j)=>{
+     for(const [model,target] of [[full,codecFull],[fold,codecNested]]){
+       const before=calculateMeasuredScores(r,model).spectralMatch.score,after=calculateMeasuredScores(perturb(r,6,ratio),model).spectralMatch.score;
+       if(before!==after)target[j].push([r.id,before,after]);
+     }
+   });
+   assert.deepEqual(scores3(calculateMeasuredScores({...r,integratedLufs:r.integratedLufs-6,samplePeakDbfs:r.samplePeakDbfs-6},fold)),scores3(original));
+ }
+ assert.deepEqual(Object.fromEntries(Object.entries(eq).map(([db,v])=>[db,count(v)])),{"-9":[63,16],"-6":[47,9],"-3":[31,6],"3":[30,6],"6":[101,28],"9":[170,90]});
+ assert.deepEqual([count(plr2),count(plr4),count(lraLow),count(lraHigh)],[[14,5],[19,12],[16,4],[12,0]]);
+ // Codec loss is a sensitivity measurement, not a claim of absolute invariance.
+ assert.deepEqual(codecFull,[[[43,88,90]],[[43,88,90]]]);
+ assert.deepEqual(codecNested,[[[5,88,90],[43,85,90],[44,79,85]],[[5,88,90],[43,85,93],[44,79,85]]]);
+});
+test("Phase 1C small-sample gates, exact inclusive thresholds, ties and upper-tail protection",()=>{
+ const rows=refRows("ROCK");
+ assert.equal(buildReferenceModel(rows.slice(0,11)),null);assert.ok(buildReferenceModel(rows.slice(0,12)));assert.ok(buildReferenceModel(rows.slice(0,11),true));
+ assert.equal(buildReferenceModel([...rows.slice(0,11),rows[0]]),null);
+ assert.equal(buildReferenceModel([...rows.slice(0,11),refRows("COUNTRY")[0]]),null);
+ assert.equal(referenceCorridor([1,1,1,1]),null);assert.equal(referenceCorridor([1,1+1e-12,1+2e-12]),null);
+ assert.equal(quantile7([3,1,2,4],.25),1.75);assert.equal(quantile7([3,3,3],.5),3);assert.equal(quantile7([1,NaN],.5),null);
+ assert.equal(validShares([0,20,20,20,20,10,10]),true);assert.equal(validShares([0,20,20,20,20,10,11]),false);
+ const c=referenceCorridor([1,2,3,4,5,6,7,8,9]);const d=scoreDistance(0,c);
+ d.thresholds.slice(0,6).forEach((t,i)=>{assert.equal(scoreDistance(t.max,c).score,t.score);assert.equal(scoreDistance(t.max+1e-10,c).score,d.thresholds[i+1].score);});
+ const scalar=scoreScalar(c.median,c);
+ scalar.thresholds.slice(0,6).forEach((t,i)=>{assert.equal(scoreScalar(t.min,c).score,t.score);assert.equal(scoreScalar(t.min-1e-10,c).score,scalar.thresholds[i+1].score);});
+ assert.equal(scoreScalar(c.max+100,c).score,85);
+ assert.equal(scoreScalar(c.max+100,c).upperTailProtected,true);
+ assert.equal(scoreDistance(NaN,c),null);assert.equal(scoreScalar(null,c),null);
+ const model=buildReferenceModel(rows);
+ const control={bandPowerSharePct:[6.378409059459267,37.49688646309882,14.465750287350135,18.87891417391457,18.694966141127505,3.3424483332576425,.7426255417920774],loudnessRangeLu:5.32006317591039,crestFactorDb:14.973793484320721,integratedLufs:-11.43973673096995,samplePeakDbfs:-.0006746145317229914};
+ assert.deepEqual(scores3(calculateMeasuredScores(control,model)),[90,93,93]);
+ assert.deepEqual(scores3(calculateMeasuredScores(control,buildReferenceModel(refRows("COUNTRY")))),[71,93,93]);
+ assert.equal(calculateMeasuredScores({...control,crestFactorDb:0},model).transientPunch.score,calculateMeasuredScores(control,model).transientPunch.score);
+ assert.equal(calculateMeasuredScores({...control,samplePeakDbfs:null},model).transientPunch,null);
+});
+const measuredFixture=()=>{
+ const r=AURALIS_REFERENCE_V1[0], b=[...r.bandPowerSharePct];
+ const raw={version:"auralis-narrative-v1",sampleRate:r.sampleRate,sampleCount:r.sampleCount,channelCount:r.channelCount,bandPowerSharePct:b,lowToUpperDb:10*Math.log10(b[1]/b.slice(3).reduce((a,v)=>a+v,0)),integratedLufs:r.integratedLufs,loudnessRangeLu:r.loudnessRangeLu,crestFactorDb:r.crestFactorDb,samplePeakDbfs:r.samplePeakDbfs,peakTimeSec:null,peakLufs:null,openingRiseLu:null};
+ const m=()=>metric(85,{qualityTier:"PROFESSIONAL"});
+ const c={vibe:{genre:"Rock",subgenre:"Heritage Rock / Mainstream Rock"},scores:{commercialReadiness:85,overallProduction:85},performance:{instrumentalScore:85},subMetricsCall1:{spectralMatch:m(),dynamicVariety:m()},subMetricsCall3:{instrumentalStagingSubs:{transientPunch:m(),timelineGridCohesion:m(),melodicStaging:m(),instrumentalWarmth:m()},compositionFlowSubs:{hookPlacement:m(),sectionalContrast:m()}},auralisNarrativeMeasurements:raw};
+ initializeCurrentCalibrationAudit(c,true);captureCalibrationCall(c,1);captureCalibrationCall(c,3);applyCalibrationReconciledEvidence(c);
+ const file={name:"fixture.mp3",size:r.encodedBytes},packet={encodedSha256:"a".repeat(64),measurements:raw},lineage={status:"VERIFIED",pcmIdentityStatus:"VERIFIED",encodedSha256Status:"CAPTURED_PRIVATE",sourceFormat:"UNVERIFIED",decodedSampleRate:raw.sampleRate,workerSampleRate:raw.sampleRate,decodedSamples:raw.sampleCount,workerSamples:raw.sampleCount,decodedChannels:raw.channelCount,workerChannels:raw.channelCount};
+ c.measuredScoringCandidate=buildMeasuredCandidate(c.vibe,raw,file.size,true);
+ return {c,file,packet,lineage};
+};
+test("Phase 1C measured finalization once, audit, existing parent weights and default OFF",()=>{
+ const {c,file,packet,lineage}=measuredFixture();
+ assert.equal(resolveMeasuredFamily(c.vibe),"ROCK");assert.equal(isMeasuredScoringV1(c),true);
+ const proposed=c.measuredScoringCandidate;
+ assert.equal(finalizeMeasuredScoring(c,file,packet,lineage),true);
+ assert.equal(c.measuredScoringCandidate,undefined);
+ const a=c.measuredScores;assert.equal(a.referenceCount,15);assert.equal(a.distanceFoldCount,14);
+ assert.equal(a.identity,"BROWSER_PCM_AND_SERVER_ENCODED_BINDING");
+ for(const k of ["spectralMatch","dynamicVariety","transientPunch"]){
+   assert.equal(a.metrics[k].authority,"MEASURED");assert.equal(a.metrics[k].finalContribution,proposed.results[k].score);
+   assert.equal(a.metrics[k].geminiMappedScore,85);
+ }
+ assert.equal(a.loudness.scoringImpact,"NONE");assert.ok(a.crestDiagnostic);
+ assert.equal(JSON.stringify(a).includes(packet.encodedSha256),false);
+ summarizeCalibrationParents(c);
+ const parents=getCalibrationParentResults(c);
+ const call1=c.subMetricsCall1,call3=c.subMetricsCall3;
+ assert.equal(parents["scores.commercialReadiness"].score,Math.round((60*call3.compositionFlowSubs.hookPlacement.score+20*call1.dynamicVariety.score+10*call1.spectralMatch.score+10*call3.compositionFlowSubs.sectionalContrast.score)/100));
+ assert.equal(getMeasuredCompositeShares(c)["scores.commercialReadiness"],30);
+ assert.equal(getMeasuredCompositeShares(c)["performance.instrumentalScore"],25);
+ const saved=JSON.stringify(c);assert.equal(isFrozenCalibrationReport(c),true);assert.equal(finalizeMeasuredScoring(c,file,packet,lineage),false);assert.equal(JSON.stringify(c),saved);
+ const legacy={};initializeCurrentCalibrationAudit(legacy);assert.equal(isListeningCalibrationV1(legacy),true);assert.equal(finalizeMeasuredScoring(legacy,file,packet,lineage),false);
+});
+test("Phase 1C fail closed for unsupported source, identity, family, stale proposal and missing evidence",()=>{
+ for(const change of [
+  f=>{f.lineage.pcmIdentityStatus="UNVERIFIED"},
+  f=>{f.file.name="fixture.wav"},
+  f=>{f.file.size++},
+  f=>{f.packet={...f.packet,measurements:{...f.packet.measurements,integratedLufs:-20}}},
+  f=>{f.c.measuredScoringCandidate.referenceVersion="wrong"},
+  f=>{f.c.vibe={genre:"Country",subgenre:"wrong"}},
+  f=>{f.c.measuredScoringCandidate=buildMeasuredCandidate(f.c.vibe,null,null,false)},
+ ]){
+  const f=measuredFixture();change(f);assert.equal(finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage),true);
+  for(const x of Object.values(f.c.measuredScores.metrics)){assert.equal(x.authority,"LISTENING_ESTIMATE");assert.equal(x.finalContribution,85);}
+ }
+ const f=measuredFixture();f.c.subMetricsCall1.dynamicVariety.applicable=false;f.c.subMetricsCall3Failed=true;
+ finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage);
+ assert.equal(f.c.measuredScores.metrics.dynamicVariety.authority,"NOT_APPLICABLE");assert.equal(f.c.measuredScores.metrics.transientPunch.authority,"UNAVAILABLE");
+ assert.equal(f.c.measuredScores.metrics.spectralMatch.authority,"MEASURED");
+ const g=measuredFixture();g.c.auralisNarrativeMeasurements={...g.packet.measurements,bandPowerSharePct:null,lowToUpperDb:null};g.packet.measurements=g.c.auralisNarrativeMeasurements;
+ g.c.measuredScoringCandidate=buildMeasuredCandidate(g.c.vibe,g.packet.measurements,g.file.size,true);
+ finalizeMeasuredScoring(g.c,g.file,g.packet,g.lineage);
+ assert.equal(g.c.measuredScores.metrics.spectralMatch.authority,"LISTENING_ESTIMATE");assert.equal(g.c.measuredScores.metrics.dynamicVariety.authority,"MEASURED");
+});
+test("Phase 1C conservative MP3 format eligibility and server/browser integration",async()=>{
+ const b=new Uint8Array(834);b.set([255,251,144,0],0);b.set([255,251,144,0],417);
+ assert.equal(hasMeasuredMp3FrameSequence(b),true);assert.equal(hasMeasuredMp3FrameSequence(b.slice(0,420)),false);assert.equal(hasMeasuredMp3FrameSequence(new Uint8Array(834)),false);
+ const server=await readFile(new URL("../server.ts",import.meta.url),"utf8"),app=await readFile(new URL("../src/App.tsx",import.meta.url),"utf8");
+ assert.ok(server.includes('process.env.YSS_AURALIS_MEASURED_SCORING==="true"'));
+ assert.equal((server.match(/if \(!isA2PilotRequest\(\)\) initializeCalibrationAudit\([^\n]+measuredScoringEnabled\(\)\)/g)||[]).length,3);
+ assert.ok(server.includes("hasMeasuredMp3FrameSequence(req.file.buffer)"));
+ assert.ok(app.includes("isMeasuredScoringV1(critique)?null:revised"));
+ assert.ok(app.includes("completeMeasuredScoring(overriddenCritique,selectedFile,narrativeEvidence?.narrativePacket,auralisEvidence?.sourceLineage)"));
+ assert.ok(app.includes("completeMeasuredScoring(overriddenFinalCritique,queuedEvidenceFile,queuedEvidence?.narrativePacket,queuedEvidence?.sourceLineage)"));
+ assert.ok(app.includes("completeMeasuredScoring(critique,file,batchPacket,batchLineage)"));
+});

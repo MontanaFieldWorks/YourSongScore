@@ -5,7 +5,7 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
-import { getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning } from "../lib/scoringCalibration";
+import { isMeasuredScoringV1, getMeasuredCompositeShares, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
@@ -600,7 +600,7 @@ export function computeEchoNestScorecard(critique: any) {
   const energyOffset = Math.round(((overallProductionVal || 75) % 15) - 4);
   const energy = (() => {
     const selectedLufs = selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements, liveMetrics).integratedLufs.value;
-    if (selectedLufs !== undefined && liveMetrics?.calculatedHighEnergy !== undefined) {
+    if (!isMeasuredScoringV1(critique) && selectedLufs !== undefined && liveMetrics?.calculatedHighEnergy !== undefined) {
       const lufsFactor = Math.min(1, Math.max(0, (selectedLufs + 22) / 16));
       const highFactor = Math.min(1, liveMetrics.calculatedHighEnergy / 50);
       return Math.round(Math.min(96, Math.max(10, (lufsFactor * 0.6 + highFactor * 0.4) * 100)));
@@ -676,7 +676,7 @@ export function computeCategoryScores(critique: any) {
   {
     const calculatedStereoCorrelation = critique?.liveMetrics?.calculatedStereoCorrelation;
     const calculatedLufs=selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements,critique?.liveMetrics).integratedLufs.value;
-    if (calculatedLufs !== undefined && calculatedLufs < -12.5) {
+    if (!isMeasuredScoringV1(critique) && calculatedLufs !== undefined && calculatedLufs < -12.5) {
       liveSkipModifier += Math.round(Math.abs(calculatedLufs + 12.5) * 1.8);
     }
     if (calculatedStereoCorrelation !== undefined) {
@@ -943,7 +943,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     {
       const calculatedStereoCorrelation = critique?.liveMetrics?.calculatedStereoCorrelation;
       const calculatedLufs=selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements,critique?.liveMetrics).integratedLufs.value;
-      if (calculatedLufs !== undefined && calculatedLufs < -12.5) {
+      if (!isMeasuredScoringV1(critique) && calculatedLufs !== undefined && calculatedLufs < -12.5) {
         liveSkipModifier += Math.round(Math.abs(calculatedLufs + 12.5) * 1.8);
       }
       if (calculatedStereoCorrelation !== undefined) {
@@ -1047,7 +1047,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const energyOffset = Math.round(((overallProductionVal || 75) % 15) - 4);
   const energy = (() => {
     const selectedLufs = selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements, liveMetrics).integratedLufs.value;
-    if (selectedLufs !== undefined && liveMetrics?.calculatedHighEnergy !== undefined) {
+    if (!isMeasuredScoringV1(critique) && selectedLufs !== undefined && liveMetrics?.calculatedHighEnergy !== undefined) {
       const lufsFactor = Math.min(1, Math.max(0, (selectedLufs + 22) / 16));
       const highFactor = Math.min(1, liveMetrics.calculatedHighEnergy / 50);
       const audioEnergy = Math.round(Math.min(96, Math.max(10, (lufsFactor * 0.6 + highFactor * 0.4) * 100)));
@@ -1890,6 +1890,14 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     if(isListeningCalibrationV1(critique))wsCalibration.addRow({path:"Calibration policy",changes:"listening-calibration-v1; provisional estimates contribute their original numeric value, without automatic upward inflation."});
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
+    if(isMeasuredScoringV1(critique)&&critique.measuredScores){
+      const m=critique.measuredScores;
+      wsCalibration.addRow({path:"Measured scoring policy",changes:JSON.stringify({version:m.version,referenceVersion:m.referenceVersion,family:m.family,referenceCount:m.referenceCount,distanceFoldCount:m.distanceFoldCount,guardIqr:m.guardIqr,identity:m.identity,reason:m.reason,estimatedEncodedBitrateBps:m.estimatedEncodedBitrateBps,methods:m.measurementMethods})});
+      for(const x of Object.values(m.metrics))wsCalibration.addRow({path:"Measured authority: "+x.path,assessmentStatus:x.authority,originalTier:x.geminiTier,finalScore:x.finalContribution??"Unavailable",changes:JSON.stringify(x)}).alignment={wrapText:true,vertical:"top"};
+      wsCalibration.addRow({path:"Crest factor — diagnostic only",changes:JSON.stringify(m.crestDiagnostic)});
+      wsCalibration.addRow({path:"Loudness — informational only",changes:JSON.stringify(m.loudness)});
+      for(const [key,share] of Object.entries(getMeasuredCompositeShares(critique)))wsCalibration.addRow({path:"Nominal measured-input share: "+key,changes:share===null?"Unavailable":share.toFixed(2)+"% (not marginal score change)"});
+    }
     for(const [call,failure] of Object.entries(critique.calibrationAudit?.callFailures ?? {})) if(failure) wsCalibration.addRow({path:"Failed detailed analysis",call:Number(call),changes:failure.kind+"; HTTP "+(failure.status??"unknown")});
     if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
     for(const [score,count] of Object.entries(getCalibrationDistribution(critique))) wsCalibration.addRow({path:(usesEvidenceCalibration(critique)?"Supported tiered judgment distribution: ":"Unique tiered judgment distribution: ")+score,changes:String(count)});
@@ -2845,21 +2853,21 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     theory: { parent: "musicTheorySubs", fields: ["chordDynamics", "harmonicVariety", "formAndStructure"] },
   };
 
-  const getRealSubMetric = (critiqueData: any, id: string, index: number): { score: number; commentary: string; applicable?: boolean; scoringStatus?: string; assessmentStatus?: string; proposedScore?: number } | null => {
+  const getRealSubMetric = (critiqueData: any, id: string, index: number): { score: number; commentary: string; applicable?: boolean; scoringStatus?: string; assessmentStatus?: string; proposedScore?: number; measurementAuthority?: string } | null => {
     if (id === "readiness") {
       const entry = READINESS_MIXED_MAP[index];
       if (!entry) return null;
       if (entry.call === 1 && critiqueData?.subMetricsCall1) {
         const data = critiqueData.subMetricsCall1[entry.field];
         if (data && typeof data.score === "number") {
-          return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined };
+          return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, measurementAuthority:isMeasuredScoringV1(critiqueData)?data.measurementAuthority:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined };
         }
       }
       if (entry.call === 3 && critiqueData?.subMetricsCall3) {
         const parentData = entry.parent ? critiqueData.subMetricsCall3[entry.parent] : critiqueData.subMetricsCall3;
         const data = parentData ? parentData[entry.field] : null;
         if (data && typeof data.score === "number") {
-          return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined };
+          return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, measurementAuthority:isMeasuredScoringV1(critiqueData)?data.measurementAuthority:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined };
         }
       }
       return null;
@@ -2869,7 +2877,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       const fieldName = fields[index];
       const data = fieldName ? critiqueData.subMetricsCall1[fieldName] : null;
       if (data && (typeof data.score === "number" || data.scoringStatus === MUD_DIAGNOSTIC_STATUS)) {
-        return { score: typeof data.score === "number" ? data.score : 0, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined, scoringStatus: data.scoringStatus };
+        return { score: typeof data.score === "number" ? data.score : 0, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, measurementAuthority:isMeasuredScoringV1(critiqueData)?data.measurementAuthority:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined, scoringStatus: data.scoringStatus };
       }
     }
     const call2Entry = CALL2_FIELD_MAP[id];
@@ -2878,7 +2886,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       const fieldName = call2Entry.fields[index];
       const data = parentData && fieldName ? parentData[fieldName] : null;
       if (data && typeof data.score === "number") {
-        return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined };
+        return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, measurementAuthority:isMeasuredScoringV1(critiqueData)?data.measurementAuthority:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined };
       }
     }
     const call3Entry = CALL3_FIELD_MAP[id];
@@ -2887,7 +2895,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       const fieldName = call3Entry.fields[index];
       const data = parentData && fieldName ? parentData[fieldName] : null;
       if (data && typeof data.score === "number") {
-        return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined };
+        return { score: data.score, commentary: data.commentary || "", applicable: data.applicable, assessmentStatus:usesEvidenceCalibration(critiqueData)?data.calibrationAssessmentStatus:undefined, measurementAuthority:isMeasuredScoringV1(critiqueData)?data.measurementAuthority:undefined, proposedScore:usesEvidenceCalibration(critiqueData)?data.calibrationProposedScore:undefined };
       }
     }
     return null;
@@ -4346,8 +4354,12 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                 if (diagnosticMud) {
                   ringColor = "#64748b";
                   statusLabel = "DIAGNOSTIC ONLY";
+                } else if(realSub?.measurementAuthority==="MEASURED"){
+                  ringColor="#38bdf8";statusLabel="MEASURED";
+                } else if(realSub?.measurementAuthority==="LISTENING_ESTIMATE"){
+                  ringColor="#64748b";statusLabel="LISTENING ESTIMATE";
                 } else if(realSub?.assessmentStatus==="LIMITED_EVIDENCE"){
-                  ringColor="#64748b";statusLabel=isListeningCalibrationV1(critique)?"ESTIMATE":"PROVISIONAL ESTIMATE";
+                  ringColor="#64748b";statusLabel=isListeningCalibrationV1(critique)?"ESTIMATE":"PROVISIONAL ESTIMATE";if(isMeasuredScoringV1(critique))statusLabel="ESTIMATE";
                 } else if(usesEvidenceCalibration(critique)&&(!realSub||realSub.assessmentStatus==="UNAVAILABLE")){
                   ringColor="#64748b";statusLabel="UNAVAILABLE";
                 }
@@ -4447,7 +4459,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                             </span>
                           </div>
                           <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                            {param.desc}
+                            {realSub?.measurementAuthority==="MEASURED"&&param.name.startsWith("Transient Punch")?"Peak-to-loudness (transient headroom): sample peak minus integrated LUFS. Not true peak or a direct perception-of-punch measurement.":realSub?.measurementAuthority==="MEASURED"&&param.name.startsWith("Dynamic Variety")?"Gated loudness range relative to professional references; greater dynamic range is not penalized beyond the upper reference tail.":realSub?.measurementAuthority==="MEASURED"&&param.name.startsWith("Spectral Match")?"Seven-band spectral energy shares compared with the approved reference family; conformance is not proof of quality or defect.":param.desc}
                           </p>
                         </div>
 

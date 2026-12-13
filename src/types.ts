@@ -189,6 +189,8 @@ export interface CritiqueData {
   /** Score-inert compact local-PCM spectral profile, captured once and saved with the critique. */
   auralisMasterEqProfile?: SonicLensSavedMasterEqProfile;
   auralisNarrativeMeasurements?: import("./lib/mudPreventionDiagnostic").AuralisNarrativeMeasurements;
+  measuredScoringCandidate?: import("./lib/measuredScoring").MeasuredCandidate;
+  measuredScores?: import("./lib/measuredScoring").MeasuredScoringReport;
   auralisHybridInputVersion?: "hybrid-v1";
   userValence?: number;
   userEnergy?: number;
