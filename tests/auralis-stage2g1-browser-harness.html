@@ -15,20 +15,21 @@
 <body>
   <h1>Auralis SonicLens: isolated browser-worker checks (Stages 2G-2–2G-6)</h1>
   <section aria-label="Phase 1A local reference collector" style="border:1px solid #a1a1aa;padding:1rem;margin-bottom:1rem">
-    <h2>Phase 1A — Reference library</h2>
-    <p>Local measurement only. Select up to 20 full-length, unmodified professional MP3 masters from one family. No upload, Gemini or scoring. Do not include controls or altered masters.</p>
+    <h2 id="referenceHeading">Phase 1A — Reference library</h2>
+    <p id="referenceInstructions">Local measurement only. Select up to 20 full-length, unmodified professional MP3 masters from one family. No upload, Gemini or scoring. Do not include controls or altered masters.</p>
     <label>Reference family <select id="referenceFamily"><option value="">Choose family</option><option value="ROCK">Rock</option><option value="COUNTRY">Country</option></select></label>
     <label for="referenceFiles">Local MP3 recordings</label>
     <input id="referenceFiles" type="file" accept=".mp3,audio/mpeg" multiple>
-    <p><label><input id="referenceConsent" type="checkbox"> I confirm the selected recordings are full-length, unmodified professional masters of this family and authorize this single local batch.</label></p>
+    <p><label><input id="referenceConsent" type="checkbox"> <span id="referenceConsentText">I confirm the selected recordings are full-length, unmodified professional masters of this family and authorize this single local batch.</span></label></p>
     <button id="referenceRun" type="button" disabled>Measure reference batch</button>
     <button id="referenceCancel" type="button" disabled>Stop batch</button>
     <button id="referenceExport" type="button" disabled>Save measurement JSON</button>
     <p><small>Sequential, maximum 24 MiB encoded / 128 MiB decoded per recording, 30-second Worker timeout. Known eligibility rejections do not receive measurements; unexpected decode, identity, Worker or adapter failure stops the batch. No retries. Keep this page visible. Export completed records before reloading for the next authorized family. No raw audio, paths or identity hashes in the JSON. File names are local selection labels, not verified recording titles.</small></p>
     <pre id="referenceResult" data-state="NOT_RUN" aria-live="polite">Reference batch NOT_RUN (default OFF).</pre>
   </section>
+  <p><small><a href="?phase1d=1">Phase 1D — local measured-score validation (no automatic run)</a> · <a href="?">Phase 1A — reference collection</a></small></p>
   <p>Nonproduction, browser-only diagnostic harness, extended from Stage 2G-1. Uses the <strong>actual</strong>
-  <code>analyzeEngineeringDiagnosticsInWorker</code> and its module Worker. Synthetic modes use no songs. The separate Stage 2I-2 pilot accepts an explicitly selected local audio file. No network API calls, scoring, report changes, or production feature flag activation.</p>
+  <code>analyzeEngineeringDiagnosticsInWorker</code> and its module Worker. Synthetic modes use no songs. The separate Stage 2I-2 pilot accepts an explicitly selected local audio file. No network API calls, production scoring, report changes, or production feature flag activation.</p>
   <p><small>From a local YourSongScore checkout, run <code>npm run dev</code> and visit
   <code>http://localhost:3000/tests/auralis-stage2g1-browser-harness.html</code>.
   Do not serve this page from production. Progresses through 0.2, 2, 8 and 15
@@ -87,6 +88,8 @@
     import { analyzeStage2b2Stereo } from "/src/lib/liveAudioAnalyzer.ts";
     import { decodeAudioFile, interpretStage2d1EngineeringEvidence, interpretStage2d3CrossMeasurementEvidence } from "/src/lib/liveAudioAnalyzer.ts";
     import { prepareAuralisEngineeringEvidence, prepareAuralisSourceLineage, getAuralisSourceLineageRejectionCode, classifyAuralisExecution, prepareAuralisNarrativePacket } from "/src/lib/mudPreventionDiagnostic.ts";
+
+    import { buildMeasuredCandidate, readMeasuredMp3FrameSampleRate, buildEncodingDisclosure } from "/src/lib/measuredScoring.ts";
 
     const out = document.querySelector("#result");
     const runButton = document.querySelector("#run");
@@ -1902,7 +1905,7 @@
       if (!Number.isSafeInteger(file.size) || file.size < 1 || file.size > referenceEncodedCap) return "ENCODED_BUDGET_EXCEEDED";
       return null;
     }
-    function compactReferenceRecord(diagnostic, file, family, adapters) {
+    function compactReferenceRecord(diagnostic, file, family, adapters, validation=null, headerRate=null) {
       if (diagnostic?.status !== "AVAILABLE" || diagnostic.evidence?.scoringImpact !== "NONE") return null;
       const engineering = adapters.engineering(diagnostic);
       const lineage = adapters.lineage(diagnostic);
@@ -1926,7 +1929,7 @@
       const total=power.reduce((a,b)=>a+b,0);
       if(!Number.isFinite(total)||total<=0||power.some((v,i)=>Math.abs(100*v/total-m.bandPowerSharePct[i])>1e-6))return null;
       // Deliberate allowlist: do not spread diagnostic, packet, identity or file.
-      return {status:"ACCEPTED",family,selectionLabel:file.name,encodedBytes:file.size,
+      const record={status:"ACCEPTED",family,selectionLabel:file.name,encodedBytes:file.size,
         identity:{encoded:"VERIFIED",pcm:"VERIFIED",sourceRateStatus:lineage.sourceRateStatus,
           sourceSampleRate:lineage.sourceSampleRate,rateRelationship:lineage.rateRelationship},
         geometry:{sampleRate:m.sampleRate,channels:m.channelCount,sampleCount:m.sampleCount,
@@ -1940,15 +1943,27 @@
         dynamics:{loudnessRangeLu:m.loudnessRangeLu,crestFactorDb:m.crestFactorDb},
         loudness:{integratedLufs:m.integratedLufs,samplePeakDbfs:m.samplePeakDbfs,
           samplePeakToLoudnessDb:m.samplePeakDbfs-m.integratedLufs,peakBasis:"SAMPLE_PEAK_NOT_TRUE_PEAK"}};
+      if(validation){
+        const candidate=validation.candidate(family,m,file.size,headerRate);
+        if(candidate?.reason!=="REFERENCE_COMPARISON"||candidate.family!==family||candidate.formatEligible!==true||
+            !["spectralMatch","dynamicVariety","transientPunch"].every(k=>Number.isFinite(candidate.results?.[k]?.value)&&[93,90,88,85,79,71,58].includes(candidate.results[k].score)))return null;
+        record.measuredValidation={version:candidate.version,referenceVersion:candidate.referenceVersion,
+          referenceCount:candidate.referenceCount,distanceFoldCount:candidate.distanceFoldCount,
+          familySelection:"MANUAL_NOT_GENRE_CLASSIFICATION",identity:"LOCAL_BROWSER_ONLY_NOT_SERVER_BOUND",scoringImpact:"NONE",
+          interpretation:"REFERENCE_CONFORMANCE_NOT_DEFECT_OR_ARTISTIC_QUALITY",
+          results:candidate.results,encodingDisclosure:validation.encoding(candidate,m.sampleRate)};
+      }
+      return record;
     }
-    async function collectReferenceBatch(files,family,signal,deps,progress=()=>{}) {
-      const report={schemaVersion:"auralis-reference-collection-v1",family,status:"RUNNING",
+    async function collectReferenceBatch(files,family,signal,deps,progress=()=>{},validation=null) {
+      const maxFiles=validation?8:referenceBatchLimit;
+      const report={schemaVersion:validation?"auralis-measured-validation-v1":"auralis-reference-collection-v1",family,status:"RUNNING",
         policy:{localOnly:true,paidCalls:false,upload:false,scoringImpact:"NONE",sequential:true,
-          noRetries:true,maxFiles:referenceBatchLimit,maxEncodedMiB:24,maxDecodedPcmMiB:128,workerTimeoutMs:referenceTimeout,
-          ownerAttestation:"FULL_LENGTH_UNMODIFIED_PROFESSIONAL_MASTER"},
+          noRetries:true,maxFiles,maxEncodedMiB:24,maxDecodedPcmMiB:128,workerTimeoutMs:referenceTimeout,
+          ownerAttestation:validation?"LOCAL_VALIDATION_CONTROLS_NOT_REFERENCE_MASTERS":"FULL_LENGTH_UNMODIFIED_PROFESSIONAL_MASTER"},
         selectedCount:files.length,records:[]};
       const finish=status=>{report.status=status;progress(report);return report;};
-      if(!["ROCK","COUNTRY"].includes(family)||files.length<1||files.length>referenceBatchLimit)return finish("INVALID_SELECTION");
+      if(!["ROCK","COUNTRY"].includes(family)||files.length<1||files.length>maxFiles)return finish("INVALID_SELECTION");
       const encodedSeen=new Set(),pcmSeen=new Set();
       for(let index=0;index<files.length;index++){
         if(signal.aborted)return finish("STOPPED");
@@ -1957,6 +1972,11 @@
         const pre=referencePreflight(file);
         if(pre){reject(pre);continue;}
         try{
+          // Phase 1D alone requires the same two-frame MP3 eligibility check as Phase 1C.
+          // The immutable File is read locally after the existing encoded-size gate.
+          const headerRate=validation?await validation.headerRate(file):null;
+          if(signal.aborted)return finish("STOPPED");
+          if(validation&&headerRate===null){reject("MP3_FRAME_SEQUENCE_REJECTED");continue;}
           let sourcePromise;
           const audio=await deps.decode(file,p=>{sourcePromise=p;});
           if(signal.aborted)return finish("STOPPED");
@@ -1976,7 +1996,7 @@
           const d=await deps.analyze(audio,signal,referenceDecodedCap,referenceTimeout,true,Promise.resolve(source));
           if(signal.aborted)return finish("STOPPED");
           if(d?.status!=="AVAILABLE"){reject("WORKER_UNAVAILABLE");return finish("FAILED");}
-          const record=compactReferenceRecord(d,file,family,deps);
+          const record=compactReferenceRecord(d,file,family,deps,validation,headerRate);
           if(!record){reject("IDENTITY_OR_MEASUREMENT_REJECTED");return finish("FAILED");}
           const pcmKey=JSON.stringify([audio.sampleRate,audio.length,d.identity.decodedChannelSha256]);
           if(pcmSeen.has(pcmKey)){reject("DUPLICATE_DECODED_PCM");continue;}
@@ -1998,11 +2018,27 @@
     const referenceCancel=document.querySelector("#referenceCancel");
     const referenceExport=document.querySelector("#referenceExport");
     const referenceResult=document.querySelector("#referenceResult");
+    // Explicit URL mode changes only this test harness, never the server activation policy.
+    const validationMode=new URLSearchParams(location.search).get("phase1d")==="1";
+    const validation=validationMode?{
+      headerRate:async file=>readMeasuredMp3FrameSampleRate(new Uint8Array(await file.arrayBuffer())),
+      candidate:(family,m,bytes,rate)=>buildMeasuredCandidate(family==="ROCK"?{genre:"Rock",subgenre:"Heritage Rock / Mainstream Rock"}:{genre:"Country",subgenre:"Country Airplay"},m,bytes,true,rate),
+      encoding:buildEncodingDisclosure
+    }:null;
+    if(validationMode){
+      referenceFamily.closest("section").setAttribute("aria-label","Phase 1D local measured-score validation");
+      document.querySelector("#referenceHeading").textContent="Phase 1D — Local measured-score validation";
+      document.querySelector("#referenceInstructions").textContent="Select up to 8 MP3 controls from one comparison family, including altered or intentionally unusual mixes. This manual family choice does not establish genre. Uses the actual measured candidate engine; no production report, upload, Gemini or reference-library change. A distance or tier is reference conformance, not a defect verdict.";
+      document.querySelector("#referenceConsentText").textContent="I authorize this single local validation batch of the selected recordings and family; none will be added to the reference library.";
+      referenceRun.textContent="Run measured validation batch";
+      referenceExport.textContent="Save validation JSON";
+      referenceResult.textContent="Phase 1D NOT_RUN (default OFF).";
+    }
     let referenceAttempted=false,referenceController=null,referenceReport=null;
     function syncReferenceRun(){
       referenceRun.disabled=!allowedHost||referenceAttempted||!referenceConsent.checked||
         !["ROCK","COUNTRY"].includes(referenceFamily.value)||
-        referenceFiles.files.length<1||referenceFiles.files.length>referenceBatchLimit;
+        referenceFiles.files.length<1||referenceFiles.files.length>(validationMode?8:referenceBatchLimit);
     }
     for(const node of [referenceFamily,referenceFiles,referenceConsent])node.addEventListener("change",syncReferenceRun);
     referenceRun.addEventListener("click",async()=>{
@@ -2024,7 +2060,7 @@
         await collectReferenceBatch(files,family,referenceController.signal,{
           decode:decodeAudioFile,analyze:analyzeEngineeringDiagnosticsInWorker,
           engineering:prepareAuralisEngineeringEvidence,lineage:prepareAuralisSourceLineage,
-          execution:classifyAuralisExecution,packet:prepareAuralisNarrativePacket},progress);
+          execution:classifyAuralisExecution,packet:prepareAuralisNarrativePacket},progress,validation);
       }finally{
         referenceController.abort();referenceController=null;
         window.removeEventListener("pagehide",stop);document.removeEventListener("visibilitychange",hide);
@@ -2039,7 +2075,7 @@
       if(!allowedHost||!referenceReport||referenceReport.status==="RUNNING")return;
       const blob=new Blob([JSON.stringify(referenceReport,null,2)],{type:"application/json"});
       const url=URL.createObjectURL(blob),a=document.createElement("a");
-      a.href=url;a.download="auralis-reference-"+referenceReport.family.toLowerCase()+".json";
+      a.href=url;a.download=(validationMode?"auralis-validation-":"auralis-reference-")+referenceReport.family.toLowerCase()+".json";
       a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
     });
     syncReferenceRun();
@@ -2047,7 +2083,8 @@
     const query = new URLSearchParams(location.search);
     // allocation=1 opts into 2G-6, memory=1 into 2G-5;
     // all 2G-2 through 2G-4 URL modes are preserved.
-    if (query.get("identity") === "1")runIdentitySyntheticProfile();
+    if (validationMode) { /* Phase 1D never autoruns, even with other query parameters. */ }
+    else if (query.get("identity") === "1")runIdentitySyntheticProfile();
     else if (query.get("capacity") === "1")runCapacityProfile();
     else if (query.get("allocation") === "1")runMemoryProfile(true);
     else if (query.get("memory") === "1")runMemoryProfile(false);
