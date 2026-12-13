@@ -463,7 +463,7 @@ test("Part A normal prompt is symmetric, metric anchors distinct, historical UI 
 
 // Phase 1C: immutable measured reference population; numerical fixtures only, no song runs.
 import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METHODS } from "../src/data/auralisReferenceV1.ts";
-import { buildReferenceModel, calculateMeasuredScores, scoreDistance, scoreScalar, referenceCorridor, quantile7, validShares, resolveMeasuredFamily, buildMeasuredCandidate, finalizeMeasuredScoring, hasMeasuredMp3FrameSequence } from "../src/lib/measuredScoring.ts";
+import { buildReferenceModel, calculateMeasuredScores, scoreDistance, scoreScalar, referenceCorridor, quantile7, validShares, resolveMeasuredFamily, buildMeasuredCandidate, finalizeMeasuredScoring, hasMeasuredMp3FrameSequence, readMeasuredMp3FrameSampleRate, isMeasuredScoringEnabled, buildEncodingDisclosure, describeEncodingDisclosure } from "../src/lib/measuredScoring.ts";
 import { isMeasuredScoringV1, getMeasuredCompositeShares } from "../src/lib/scoringCalibration.ts";
 const refRows=(family)=>AURALIS_REFERENCE_V1.filter(r=>r.family===family);
 const scores3=(s)=>[s.spectralMatch?.score,s.dynamicVariety?.score,s.transientPunch?.score];
@@ -602,11 +602,104 @@ test("Phase 1C conservative MP3 format eligibility and server/browser integratio
  const b=new Uint8Array(834);b.set([255,251,144,0],0);b.set([255,251,144,0],417);
  assert.equal(hasMeasuredMp3FrameSequence(b),true);assert.equal(hasMeasuredMp3FrameSequence(b.slice(0,420)),false);assert.equal(hasMeasuredMp3FrameSequence(new Uint8Array(834)),false);
  const server=await readFile(new URL("../server.ts",import.meta.url),"utf8"),app=await readFile(new URL("../src/App.tsx",import.meta.url),"utf8");
- assert.ok(server.includes('process.env.YSS_AURALIS_MEASURED_SCORING==="true"'));
+ assert.ok(server.includes("const measuredScoringEnabled=()=>isMeasuredScoringEnabled(process.env);"));
  assert.equal((server.match(/if \(!isA2PilotRequest\(\)\) initializeCalibrationAudit\([^\n]+measuredScoringEnabled\(\)\)/g)||[]).length,3);
- assert.ok(server.includes("hasMeasuredMp3FrameSequence(req.file.buffer)"));
+ assert.ok(server.includes("readMeasuredMp3FrameSampleRate(req.file.buffer)"));
+ assert.ok(server.includes("req.file.size,frameRate!==null,frameRate"));
  assert.ok(app.includes("isMeasuredScoringV1(critique)?null:revised"));
  assert.ok(app.includes("completeMeasuredScoring(overriddenCritique,selectedFile,narrativeEvidence?.narrativePacket,auralisEvidence?.sourceLineage)"));
  assert.ok(app.includes("completeMeasuredScoring(overriddenFinalCritique,queuedEvidenceFile,queuedEvidence?.narrativePacket,queuedEvidence?.sourceLineage)"));
  assert.ok(app.includes("completeMeasuredScoring(critique,file,batchPacket,batchLineage)"));
+});
+
+test("Phase 1C N1 fallback retains the actual listening-calibration result and evidence status",()=>{
+ const material={...weakness,severity:"STRUCTURAL",impact:"MATERIAL",recurrence:"THROUGHOUT"};
+ for(const [original,weaknesses,expected,status] of [[93,[material],71,"SUPPORTED"],[93,[],93,"LIMITED_EVIDENCE"],[58,[],58,"LIMITED_EVIDENCE"],[79,[],79,"LIMITED_EVIDENCE"]]){
+   const f=measuredFixture();
+   const fixture=structuredClone(f.c);
+   delete fixture.calibrationAudit;
+   delete fixture.measuredScoringCandidate;
+   fixture.subMetricsCall1.spectralMatch=metric(original,{strengths:[],weaknesses});
+   const normal=structuredClone(fixture),measured=structuredClone(fixture);
+   for(const [c,policy] of [[normal,false],[measured,true]]){
+     initializeCurrentCalibrationAudit(c,policy);
+     captureCalibrationCall(c,1);captureCalibrationCall(c,3);
+     applyCalibrationReconciledEvidence(c);
+   }
+   const metricPath="subMetricsCall1.spectralMatch";
+   const before=structuredClone(normal.subMetricsCall1.spectralMatch),beforeRow=structuredClone(normal.calibrationAudit.metrics[metricPath]);
+   assert.equal(before.score,expected);assert.equal(before.calibrationAssessmentStatus,status);
+   measured.measuredScoringCandidate=buildMeasuredCandidate(measured.vibe,null,null,false);
+   assert.equal(finalizeMeasuredScoring(measured,f.file,f.packet,f.lineage),true);
+   const after=measured.subMetricsCall1.spectralMatch,row=measured.calibrationAudit.metrics[metricPath],a=measured.measuredScores.metrics.spectralMatch;
+   assert.equal(a.authority,"LISTENING_ESTIMATE");assert.equal(a.geminiMappedScore,original);
+   assert.equal(a.finalContribution,expected);assert.equal(a.geminiEvidenceScore,expected);assert.equal(a.geminiEvidenceStatus,status);
+   assert.equal(after.score,before.score);assert.equal(after.calibrationAssessmentStatus,before.calibrationAssessmentStatus);
+   assert.equal(after.calibrationProposedScore,before.calibrationProposedScore);
+   assert.equal(row.assessmentStatus,beforeRow.assessmentStatus);assert.equal(row.contribution,beforeRow.contribution);
+   assert.equal(row.proposedScore,beforeRow.proposedScore);
+   assert.deepEqual(after.acceptedWeaknesses,before.acceptedWeaknesses);
+   assert.ok(after.commentary.includes(before.commentary));
+   summarizeCalibrationParents(measured);summarizeCalibrationParents(normal);
+   assert.deepEqual(getCalibrationParentResults(measured),getCalibrationParentResults(normal));
+   assert.deepEqual(getCalibrationScoreViews(measured),getCalibrationScoreViews(normal));
+ }
+ const f=measuredFixture();
+ f.c.measuredScoringCandidate=buildMeasuredCandidate(f.c.vibe,null,null,false);
+ f.c.subMetricsCall1.spectralMatch.score=null;
+ f.c.subMetricsCall1.spectralMatch.calibrationAssessmentStatus="UNAVAILABLE";
+ f.c.calibrationAudit.metrics["subMetricsCall1.spectralMatch"].assessmentStatus="UNAVAILABLE";
+ finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage);
+ assert.equal(f.c.measuredScores.metrics.spectralMatch.authority,"UNAVAILABLE");
+ assert.equal(f.c.measuredScores.metrics.spectralMatch.finalContribution,null);
+ assert.equal(f.c.subMetricsCall1.spectralMatch.score,null);
+});
+test("Phase 1C N3 encoding disclosure distinguishes checked header rate, unknown source rate and decoded rate; no scoring impact",()=>{
+ const b=new Uint8Array(834);b.set([255,251,144,0],0);b.set([255,251,144,0],417);
+ assert.equal(readMeasuredMp3FrameSampleRate(b),44100);
+ // MPEG-2 Layer III, 64 kbps, 22050 Hz: floor(72000*64/22050)=208 bytes.
+ const low=new Uint8Array(416);low.set([255,243,128,0],0);low.set([255,243,128,0],208);
+ assert.equal(readMeasuredMp3FrameSampleRate(low),22050);
+ assert.equal(hasMeasuredMp3FrameSequence(low),true);
+ assert.equal(readMeasuredMp3FrameSampleRate(low.slice(0,210)),null);
+ const leading=new Uint8Array(4096+b.length);leading.set(b,4096);
+ assert.equal(readMeasuredMp3FrameSampleRate(leading),null);
+ const f=measuredFixture(),raw=f.packet.measurements;
+ const full=buildMeasuredCandidate(f.c.vibe,raw,f.file.size,true,44100);
+ const bytes=Math.floor(128000*(raw.sampleCount/raw.sampleRate)/8);
+ const small=buildMeasuredCandidate(f.c.vibe,raw,bytes,true,22050);
+ assert.deepEqual(small.results,full.results);
+ const e=buildEncodingDisclosure(small,raw.sampleRate);
+ assert.equal(e.sourceSampleRateHz,null);assert.equal(e.sourceRateStatus,"UNVERIFIED");
+ assert.equal(e.referenceSourceRateStatus,"UNVERIFIED");assert.equal(e.verifiedMp3FrameHeaderSampleRateHz,22050);
+ assert.equal(e.decodedSampleRateHz,48000);assert.equal(e.scoringImpact,"NONE");
+ assert.ok(e.estimatedEncodedBitrateBps<200000);assert.ok(e.referenceEstimatedBitrateRangeBps.min>200000);
+ assert.deepEqual(e.flags,["ESTIMATED_BITRATE_OUTSIDE_REFERENCE_RANGE","ESTIMATED_BITRATE_BELOW_200_KBPS","MP3_FRAME_HEADER_RATE_BELOW_44100_HZ"]);
+ assert.match(describeEncodingDisclosure(e),/Outside observed reference encoding range/);
+ assert.match(describeEncodingDisclosure(e),/Full-file MP3 source sample rate unverified/);
+ assert.match(describeEncodingDisclosure(e),/No scoring adjustment/);
+ const unknown=buildEncodingDisclosure(buildMeasuredCandidate(f.c.vibe,raw,f.file.size,true),48000);
+ assert.equal(unknown.verifiedMp3FrameHeaderSampleRateHz,null);assert.equal(unknown.sourceSampleRateHz,null);
+ assert.ok(!unknown.flags.includes("MP3_FRAME_HEADER_RATE_BELOW_44100_HZ"));
+ f.file.size=bytes;f.c.measuredScoringCandidate=small;
+ assert.equal(finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage),true);
+ assert.deepEqual(f.c.measuredScores.encodingDisclosure,e);
+ assert.equal(f.c.measuredScores.metrics.spectralMatch.authority,"MEASURED");
+ const g=measuredFixture();g.lineage.sourceFormat="VERIFIED_MP3";
+ finalizeMeasuredScoring(g.c,g.file,g.packet,g.lineage);
+ assert.equal(g.c.measuredScores.metrics.spectralMatch.authority,"LISTENING_ESTIMATE");
+ assert.equal(g.c.measuredScores.encodingDisclosure.verifiedMp3FrameHeaderSampleRateHz,null);
+});
+test("Phase 1C N5 runtime activation policy requires exact server opt-in",()=>{
+ for(const value of [undefined,null,false,true,0,1,"","false","TRUE","True","1"," true","true ","true\n"]){
+   const env=value===undefined?{}:{YSS_AURALIS_MEASURED_SCORING:value};
+   assert.equal(isMeasuredScoringEnabled(env),false);
+   const c={};initializeCurrentCalibrationAudit(c,isMeasuredScoringEnabled(env));
+   assert.equal(c.calibrationAudit.version,"listening-calibration-v1");
+ }
+ const c={};assert.equal(isMeasuredScoringEnabled({YSS_AURALIS_MEASURED_SCORING:"true"}),true);
+ initializeCurrentCalibrationAudit(c,isMeasuredScoringEnabled({YSS_AURALIS_MEASURED_SCORING:"true"}));
+ assert.equal(c.calibrationAudit.version,"measured-scoring-v1");
+ const prior=JSON.stringify(c);initializeCurrentCalibrationAudit(c,isMeasuredScoringEnabled({}));
+ assert.equal(JSON.stringify(c),prior);
 });

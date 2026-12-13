@@ -5,6 +5,7 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
+import { describeEncodingDisclosure } from "../lib/measuredScoring";
 import { isMeasuredScoringV1, getMeasuredCompositeShares, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
@@ -1894,6 +1895,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       const m=critique.measuredScores;
       wsCalibration.addRow({path:"Measured scoring policy",changes:JSON.stringify({version:m.version,referenceVersion:m.referenceVersion,family:m.family,referenceCount:m.referenceCount,distanceFoldCount:m.distanceFoldCount,guardIqr:m.guardIqr,identity:m.identity,reason:m.reason,estimatedEncodedBitrateBps:m.estimatedEncodedBitrateBps,methods:m.measurementMethods})});
       for(const x of Object.values(m.metrics))wsCalibration.addRow({path:"Measured authority: "+x.path,assessmentStatus:x.authority,originalTier:x.geminiTier,finalScore:x.finalContribution??"Unavailable",changes:JSON.stringify(x)}).alignment={wrapText:true,vertical:"top"};
+      if(m.encodingDisclosure)wsCalibration.addRow({path:"Encoding disclosure — informational only",changes:describeEncodingDisclosure(m.encodingDisclosure)+"\n"+JSON.stringify(m.encodingDisclosure)}).alignment={wrapText:true,vertical:"top"};
       wsCalibration.addRow({path:"Crest factor — diagnostic only",changes:JSON.stringify(m.crestDiagnostic)});
       wsCalibration.addRow({path:"Loudness — informational only",changes:JSON.stringify(m.loudness)});
       for(const [key,share] of Object.entries(getMeasuredCompositeShares(critique)))wsCalibration.addRow({path:"Nominal measured-input share: "+key,changes:share===null?"Unavailable":share.toFixed(2)+"% (not marginal score change)"});
@@ -4477,6 +4479,9 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                           {diagnosticMud
                             ? getMudPreventionPublicCommentary(critique)
                             : realSub ? realSub.commentary : getSubScoreExplanationText(param.name, subScore)}
+                          {isMeasuredScoringV1(critique)&&critique.measuredScores?.encodingDisclosure&&realSub?.measurementAuthority&&(
+                            <p className="mt-2 text-[11px] text-slate-400">{describeEncodingDisclosure(critique.measuredScores.encodingDisclosure)}</p>
+                          )}
                         </div>
                       </div>
                     </div>

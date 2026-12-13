@@ -18,11 +18,11 @@ import { a2PilotContext, a2PilotOnError, executeA2PilotProviderOperation,
   a2PilotGenerateContentOptions, configuredA2PilotLedger, beginA2Pilot,
   finishA2PilotIfActive, acknowledgeA2PilotBrowser, isA2PilotRequest } from "./src/lib/a2PilotSafety";
 
-import { buildMeasuredCandidate, hasMeasuredMp3FrameSequence } from "./src/lib/measuredScoring";
+import { buildMeasuredCandidate, readMeasuredMp3FrameSampleRate, isMeasuredScoringEnabled } from "./src/lib/measuredScoring";
 
 dotenv.config();
 // Default OFF. Only the server selects the new policy for fresh normal analyses.
-const measuredScoringEnabled=()=>process.env.YSS_AURALIS_MEASURED_SCORING==="true";
+const measuredScoringEnabled=()=>isMeasuredScoringEnabled(process.env);
 
 const app = express();
 const PORT = 3000;
@@ -2648,7 +2648,10 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
     // Only numeric narrative context is saved, never the digest or review policy.
     if(narrativeMeasurements)parsedCritique.auralisNarrativeMeasurements=narrativeMeasurements;
     else delete parsedCritique.auralisNarrativeMeasurements;
-    if(isMeasuredScoringV1(parsedCritique)&&!isA2PilotRequest())parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,narrativeMeasurements,req.file.size,/\.mp3$/i.test(req.file.originalname)&&hasMeasuredMp3FrameSequence(req.file.buffer));
+    if(isMeasuredScoringV1(parsedCritique)&&!isA2PilotRequest()){
+      const frameRate=/\.mp3$/i.test(req.file.originalname)?readMeasuredMp3FrameSampleRate(req.file.buffer):null;
+      parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,narrativeMeasurements,req.file.size,frameRate!==null,frameRate);
+    }
     res.json({ critique: parsedCritique });
   } catch (error: any) {
     const a2Context = a2PilotContext.getStore();
