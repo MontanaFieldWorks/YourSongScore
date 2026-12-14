@@ -850,7 +850,8 @@ test("Phase 1E authority truth table: floors, conflict, 96 agreement, listening 
  }
  check("spectralMatch",58,93,"LIMITED_EVIDENCE",[weakness],85,"MEASURED","LIMITED_EVIDENCE");
  check("spectralMatch",58,93,"LIMITED_EVIDENCE",[material],71,"MEASURED_CONFIRMED","MEASURED");
- check("spectralMatch",93,88,"SUPPORTED",[{...weakness,severity:"NOTICEABLE_LIMITED",impact:"NOTICEABLE"}],88,"MEASURED_CONFIRMED","MEASURED");
+ check("spectralMatch",93,88,"SUPPORTED",[{...weakness,severity:"NOTICEABLE_LIMITED",impact:"NOTICEABLE"}],93,"MEASURED","MEASURED");
+ assert.equal(check("spectralMatch",71,85,"SUPPORTED",[],85,"MEASURED","LIMITED_EVIDENCE").conflict,true);
 });
 const phase1eFixture=()=>{
  const f=measuredFixture();f.c.calibrationAudit.version="measured-scoring-v2";
@@ -900,4 +901,46 @@ test("Phase 1E fail-closed v2 packet/version/applicability/family and evidence-p
  finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage);
  assert.equal(f.c.measuredScores.metrics.spectralMatch.authority,"NOT_APPLICABLE");
  assert.equal(f.c.measuredScores.metrics.transientPunch.authority,"UNAVAILABLE");
+});
+
+test("Phase 1E authority exhaustive uncorroborated combinations obey canonical tiers and precedence",()=>{
+ const ts=[96,93,90,88,85,79,71,58], candidates=ts.slice(1);
+ for(const key of ["spectralMatch","dynamicVariety","transientPunch"]){
+  for(const status of ["SUPPORTED","LIMITED_EVIDENCE"]){
+   for(const prior of ts)for(const candidate of [...candidates,null]){
+    const r=reconcileMeasuredAuthority(key,candidate,prior,status,[]);
+    assert.ok(ts.includes(r.final));
+    if(candidate===null){assert.equal(r.final,prior);assert.equal(r.status,status);continue;}
+    if(status==="SUPPORTED"&&prior<85){assert.equal(r.final,prior);assert.equal(r.authority,"LISTENING_PRESERVED");continue;}
+    if(status==="SUPPORTED"&&prior===96&&candidate===93){assert.equal(r.final,96);assert.equal(r.authority,"MEASURED_CONFIRMED");continue;}
+    assert.equal(r.final,Math.max(candidate,key==="spectralMatch"?85:79));
+    assert.equal(r.status,candidate<85?"LIMITED_EVIDENCE":"MEASURED");
+   }
+  }
+ }
+});
+test("Phase 1E Country outlier and reduced dynamics: validated physical measurement retains perceptual uncertainty",()=>{
+ const make=(index,genre,subgenre)=>{
+  const f=phase1eFixture(),[,family,shares,lra,crest,lufs,peak]=phase1eControls[index];
+  const m={...f.packet.measurements,bandPowerSharePct:shares,lowToUpperDb:10*Math.log10(shares[1]/shares.slice(3).reduce((a,v)=>a+v,0)),
+    loudnessRangeLu:lra,crestFactorDb:crest,integratedLufs:lufs,samplePeakDbfs:peak};
+  f.c.vibe={genre,subgenre};f.c.auralisNarrativeMeasurements=m;f.packet.measurements=m;
+  f.c.measuredScoringCandidate=buildMeasuredCandidate(f.c.vibe,m,f.file.size,true,null,"measured-scoring-v2");
+  assert.equal(f.c.measuredScoringCandidate.family,family);
+  assert.equal(finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage),true);
+  summarizeCalibrationParents(f.c);return f.c;
+ };
+ const country=make(5,"Country","Country Airplay"),s=country.measuredScores.metrics.spectralMatch;
+ assert.equal(s.rawMeasuredTier,71);assert.equal(s.finalContribution,85);
+ assert.equal(s.authority,"MEASURED");assert.equal(s.measurementConfidence,"VALIDATED");assert.equal(s.audibleWeaknessCorroborated,false);
+ assert.equal(country.subMetricsCall1.spectralMatch.calibrationAssessmentStatus,"LIMITED_EVIDENCE");
+ assert.deepEqual(country.measuredScores.referenceReleaseYears,{min:1977,max:2026});
+ assert.match(s.measuredCommentary,/Relative shares are not absolute band powers/);
+ assert.match(s.measuredCommentary,/audible weakness not confirmed by listening/);
+ assert.equal(getCalibrationParentResults(country)["scores.commercialReadiness"].uncertainWeight,10);
+ const rock=make(3,"Rock","Heritage Rock / Mainstream Rock"),d=rock.measuredScores.metrics.dynamicVariety;
+ assert.equal(d.rawMeasuredTier,79);assert.equal(d.finalContribution,79);
+ assert.equal(d.measurementConfidence,"VALIDATED");assert.equal(d.audibleWeaknessCorroborated,false);
+ assert.equal(getCalibrationParentResults(rock)["scores.commercialReadiness"].uncertainWeight,20);
+ assert.equal(rock.subMetricsCall1.dynamicVariety.calibrationAssessmentStatus,"LIMITED_EVIDENCE");
 });

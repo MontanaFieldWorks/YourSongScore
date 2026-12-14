@@ -222,7 +222,7 @@ export function reconcileMeasuredAuthority(key:MetricKey,measured:MeasuredTier|n
     ({authority,final,reason,status,audibleWeaknessCorroborated:confirmed,conflict});
   if(measured===null||!tiers.includes(measured))return listening?decision("LISTENING_ONLY",prior,"MEASUREMENT_UNAVAILABLE",priorStatus!,corroborated):
     decision("UNAVAILABLE",null,"LISTENING_AND_MEASUREMENT_UNAVAILABLE","UNAVAILABLE");
-  if(supported&&prior!<85)return decision("LISTENING_PRESERVED",prior,"SUPPORTED_ADVERSE_LISTENING_PRESERVED","SUPPORTED",corroborated,measured!==prior);
+  if(supported&&prior!<85)return decision("LISTENING_PRESERVED",prior,"SUPPORTED_ADVERSE_LISTENING_PRESERVED","SUPPORTED",measured<85&&corroborated,measured!==prior);
   if(supported&&prior===96&&measured===93&&severity>=93)
     return decision("MEASURED_CONFIRMED",96,"REFERENCE_TIER_AGREEMENT","MEASURED");
   const floor=key==="spectralMatch"?85:79;
@@ -238,18 +238,12 @@ export function reconcileMeasuredAuthority(key:MetricKey,measured:MeasuredTier|n
       status="LIMITED_EVIDENCE"; // confident meter, not confirmed audible defect
     }
   }
-  // Accepted consequential weaknesses must not be erased by a higher measured candidate.
-  // This also respects an existing 88 ceiling for an isolated noticeable weakness.
-  if(severity<85&&measured>=85){
-    return decision("LISTENING_PRESERVED",severity,"ACCEPTED_CONSEQUENTIAL_LISTENING_CEILING","SUPPORTED",true,true);
-  }
-  if(severity===88&&final>88){
-    final=88;reason="ACCEPTED_LISTENING_CEILING";confirmed=true;
-  }
+  // Professional-range measurement is authoritative unless the supported adverse
+  // listening branch above applies. All accepted listening findings remain in the audit.
   if(supported&&prior===96&&measured!==93){
     final=Math.min(final,93);reason="REFERENCE_TIER_DISAGREEMENT; "+reason;
   }
-  const conflict=!!(supported&&prior!==final);
+  const conflict=!!(supported&&prior!==measured);
   return decision(confirmed?"MEASURED_CONFIRMED":"MEASURED",final,reason,status,corroborated&&confirmed,conflict);
 }
 export type EncodingDisclosure={
@@ -337,7 +331,7 @@ function describeV2(key:MetricKey,result:MetricResult,reference:MetricResult|nul
     " Historical reference-conformance tier "+(reference?.score??"unavailable")+"; v2 measured candidate "+result.score+
     "; evidence-reviewed listening "+(prior??"unavailable")+"; final "+(decision.final??"unavailable")+
     "; authority "+decision.authority+"; "+decision.reason.replaceAll("_"," ")+". "+
-    (decision.conflict?"Measurement and supported listening assessment disagree. ":"")+
+    (decision.conflict?"Measured candidate and supported listening assessment disagree; retained listening evidence is shown separately. ":"")+
     (decision.status==="LIMITED_EVIDENCE"?"Measured departure; audible weakness not confirmed by listening. ":"")+
     "Engineering policy thresholds are not perceptual quality boundaries.";
 }
