@@ -14,7 +14,8 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 // Recording-specific scoring authorization has been retired from production.
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
-import { isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
+import { finalizeMeasuredScoring } from "./lib/measuredScoring";
+import { isMeasuredScoringPolicy, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -472,6 +473,13 @@ export default function App() {
     return null;
   };
 
+  const completeMeasuredScoring=(critique:CritiqueData,file:File|null,packet:unknown,lineage:unknown)=>{
+    if(finalizeMeasuredScoring(critique,file,packet,lineage)){
+      summarizeCalibrationParents(critique);
+      captureCalibrationStage(critique,"MEASURED_FINAL","Final measured/listening authority and existing weighted parents");
+    }
+  };
+
   const applyGenreOverride = (critique: CritiqueData): CritiqueData => {
     if (genreMode === "manual" && selectedMainGenre) {
       return {
@@ -606,10 +614,11 @@ export default function App() {
     const calibrationDynamics = getCalibrationDynamicsCaps(measuredLra,measuredDynamicRange,selected.loudnessRangeLu.source);
     const revised = !!critique.calibrationAudit;
     const modulationCap = revised ? null : formerModulationCap;
-    const varietyCap = revised ? calibrationDynamics.activeVarietyCap : modulationCap !== null ? Math.min(86, modulationCap + 7) : null;
+    const varietyCap = isMeasuredScoringPolicy(critique)?null:revised ? calibrationDynamics.activeVarietyCap : modulationCap !== null ? Math.min(86, modulationCap + 7) : null;
     if(critique.calibrationAudit) Object.assign(critique.calibrationAudit.hypotheticalCaps,{
       formerLraCeiling:calibrationDynamics.formerLraCap,formerLegacyContrastCeiling:calibrationDynamics.formerContrastCap,
       formerModulationCeiling:calibrationDynamics.formerModulationCap,formerVarietyCeiling:calibrationDynamics.formerVarietyCap});
+    if(isMeasuredScoringPolicy(critique)&&critique.calibrationAudit)critique.calibrationAudit.hypotheticalCaps.measuredPolicyFormerActiveVarietyCap=calibrationDynamics.activeVarietyCap;
 
     const call1 = critique.subMetricsCall1;
     const call2 = critique.subMetricsCall2;
@@ -1524,6 +1533,7 @@ export default function App() {
         captureA2BrowserUnavailable(overriddenCritique);
       }
 
+      if(!a2PilotEnabled)completeMeasuredScoring(overriddenCritique,selectedFile,narrativeEvidence?.narrativePacket,auralisEvidence?.sourceLineage);
       // Stage 3E: freeze observations only AFTER the existing browser score
       // corrections and A2 snapshots. Never change a score, cap or model tier.
       (overriddenCritique as any).auralisBetaScoringAudit =
@@ -1778,6 +1788,7 @@ export default function App() {
     const batchServerScore=critique.subMetricsCall1?.spectralMatch?.score;
     critique.liveMetrics = liveMetrics;
     applyProductionFinishGuardrail(critique, liveMetrics);
+    completeMeasuredScoring(critique,file,batchPacket,batchLineage);
     (critique as any).auralisBetaScoringAudit=buildAuralisBetaScoringAudit(critique,batchServerScore);
     onProgress(100, "Complete", elapsed());
 
@@ -1997,6 +2008,7 @@ export default function App() {
       } else {
         captureA2BrowserUnavailable(overriddenCritique);
       }
+      completeMeasuredScoring(overriddenCritique,null,null,null);
 
       if (overriddenCritique.liveMetrics) {
         renderAnalysisImages(overriddenCritique.liveMetrics);
@@ -2064,6 +2076,7 @@ export default function App() {
       } else {
         captureA2BrowserUnavailable(overriddenCritique);
       }
+      completeMeasuredScoring(overriddenCritique,null,null,null);
 
       if (overriddenCritique.liveMetrics) {
         renderAnalysisImages(overriddenCritique.liveMetrics);
@@ -2441,6 +2454,7 @@ export default function App() {
         (overriddenFinalCritique as any).auralisEngineering = queuedEvidence.engineering;
       if (queuedEvidence?.sourceLineage)
         (overriddenFinalCritique as any).auralisSourceLineage = queuedEvidence.sourceLineage;
+      if(!a2PilotEnabled)completeMeasuredScoring(overriddenFinalCritique,queuedEvidenceFile,queuedEvidence?.narrativePacket,queuedEvidence?.sourceLineage);
       (overriddenFinalCritique as any).auralisBetaScoringAudit =
         buildAuralisBetaScoringAudit(overriddenFinalCritique, queuedServerReturnedSpectralScore);
       // Historic paired trial rows remain readable; no new trial records are created.

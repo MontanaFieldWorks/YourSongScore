@@ -398,3 +398,46 @@ test("Auralis real Chromium worker: synthetic 60/300 sec, PCM ownership, budget 
     await checkPilotSourceRate(cdp);
   }finally{ws?.close();chrome?.kill("SIGKILL");await vite.close()}
 });
+
+test("Phase 1A actual harness collector core: bounded sequence, verified export, rejection and cancellation",async()=>{
+  const html=await readFile(new URL("./auralis-stage2g1-browser-harness.html",import.meta.url),"utf8");
+  const core=html.split("// BEGIN REFERENCE_COLLECTOR_CORE")[1].split("// END REFERENCE_COLLECTOR_CORE")[0];
+  const {collectReferenceBatch}=new Function(core.slice(core.indexOf("\n"))+"\nreturn {collectReferenceBatch};")();
+  const hash=n=>n.toString(16).padStart(64,"0");
+  const file=(n,extra={})=>({name:"reference-"+n+".mp3",size:100,n,...extra});
+  const source=f=>({status:"VERIFIED",format:"UNVERIFIED",encodedSha256:hash(f.n),encodedBytes:f.size});
+  let calls=[],active=0,maxActive=0,failAt=null,abortAt=null,invalidPacket=false;
+  const controller=new AbortController();
+  const deps={
+    decode:async(f,cb)=>{calls.push("decode:"+f.n);cb(Promise.resolve(source(f)));return {length:480000,numberOfChannels:2,sampleRate:48000,n:f.n};},
+    analyze:async(a,s,cap,ms,meters,p)=>{assert.equal(cap,128*1024*1024);assert.equal(ms,30000);assert.equal(meters,true);
+      const id=await p;calls.push("worker:"+a.n);active++;maxActive=Math.max(maxActive,active);await Promise.resolve();active--;
+      if(a.n===abortAt)controller.abort();
+      if(a.n===failAt)return {status:"UNAVAILABLE"};
+      return {status:"AVAILABLE",identity:{...id,decodedChannelSha256:[hash(100+a.n),hash(200+a.n)]},
+        evidence:{scoringImpact:"NONE"},spectralProfile:{channelBandPower:[[1,2,3,4,5,6,7],[1,2,3,4,5,6,7]],bandEdgesHz:[20,60,250,500,2000,6000,11000,20000]},
+        referenceMeters:{lraAvailability:"AVAILABLE"}};
+    },
+    engineering:()=>({}),lineage:()=>({status:"VERIFIED",pcmIdentityStatus:"VERIFIED",sourceRateStatus:"UNVERIFIED",sourceSampleRate:null,rateRelationship:"SOURCE_RATE_UNVERIFIED"}),
+    execution:()=>({status:"AVAILABLE"}),packet:d=>invalidPacket?null:{encodedSha256:d.identity.encodedSha256,
+      measurements:{sampleRate:48000,sampleCount:480000,channelCount:2,bandPowerSharePct:[1,2,3,4,5,6,7].map(v=>100*v/28),
+        integratedLufs:-12,loudnessRangeLu:5,crestFactorDb:12,samplePeakDbfs:-1}}
+  };
+  let r=await collectReferenceBatch([file(1),file(1,{name:"renamed.mp3"}),file(2,{size:24*1024*1024+1}),file(3),file(4,{name:"wrong.wav"})],"ROCK",controller.signal,deps);
+  assert.equal(r.status,"COMPLETE_WITH_REJECTIONS");assert.equal(maxActive,1);
+  assert.deepEqual(calls,["decode:1","worker:1","decode:1","decode:3","worker:3"]);
+  assert.deepEqual(r.records.map(x=>x.status),["ACCEPTED","REJECTED","REJECTED","ACCEPTED","REJECTED"]);
+  assert.equal(r.records[1].reason,"DUPLICATE_ENCODED_SOURCE");assert.equal(r.records[0].loudness.samplePeakToLoudnessDb,11);
+  assert.equal(r.records[0].policy,undefined);assert.doesNotMatch(JSON.stringify(r),/encodedSha256|decodedChannelSha256|[a-f0-9]{64}/);
+  calls=[];r=await collectReferenceBatch(Array.from({length:21},(_,i)=>file(i+1)),"ROCK",controller.signal,deps);
+  assert.equal(r.status,"INVALID_SELECTION");assert.deepEqual(calls,[]);
+  failAt=5;r=await collectReferenceBatch([file(5),file(6)],"COUNTRY",controller.signal,deps);
+  assert.equal(r.status,"FAILED");assert.deepEqual(calls,["decode:5","worker:5"]);
+  calls=[];failAt=null;invalidPacket=true;r=await collectReferenceBatch([file(6),file(7)],"COUNTRY",controller.signal,deps);
+  assert.equal(r.status,"FAILED");assert.equal(r.records[0].reason,"IDENTITY_OR_MEASUREMENT_REJECTED");assert.deepEqual(calls,["decode:6","worker:6"]);
+  calls=[];invalidPacket=false;abortAt=8;r=await collectReferenceBatch([file(8),file(9)],"COUNTRY",controller.signal,deps);
+  assert.equal(r.status,"STOPPED");assert.deepEqual(calls,["decode:8","worker:8"]);assert.equal(r.records.length,0);
+  assert.match(html,/id="referenceFiles"[^>]*multiple/);assert.match(html,/id="referenceRun"[^>]*disabled/);
+  assert.match(html,/if\(referenceRun.disabled\|\|referenceAttempted\|\|!allowedHost/);
+  assert.match(html,/packet:prepareAuralisNarrativePacket/);
+});

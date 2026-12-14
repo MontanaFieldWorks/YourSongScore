@@ -9,7 +9,7 @@ import { GoogleGenAI as A2PilotGoogleGenAI } from "@google/genai-a2-pilot";
 import dotenv from "dotenv";
 import { GENRE_MAP } from "./src/data/musicData";
 import { parseAuralisNarrativePacket, formatAuralisNarrativeContext, selectAuralisHybridInputs, computeMixBalanceScore, markMudPreventionDiagnosticOnly, MUD_DIAGNOSTIC_SCORING_VERSION } from "./src/lib/mudPreventionDiagnostic";
-import { usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure } from "./src/lib/scoringCalibration";
+import { isMeasuredScoringPolicy, usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure } from "./src/lib/scoringCalibration";
 import { captureA2ServerProductionInputs, captureA2ServerMixInputs, captureA2ServerSpectralScore } from "./src/lib/a2ScoringProvenance";
 import { withholdA2RawEvidence, getRestrictedA2RawEvidence } from "./src/lib/a2InternalEvidence";
 import { describeLowEndGateFactors, captureA2OriginalAssertionSnapshot } from "./src/lib/sourceVerificationDiagnostics";
@@ -18,7 +18,11 @@ import { a2PilotContext, a2PilotOnError, executeA2PilotProviderOperation,
   a2PilotGenerateContentOptions, configuredA2PilotLedger, beginA2Pilot,
   finishA2PilotIfActive, acknowledgeA2PilotBrowser, isA2PilotRequest } from "./src/lib/a2PilotSafety";
 
+import { buildMeasuredCandidate, readMeasuredMp3FrameSampleRate, isMeasuredScoringEnabled } from "./src/lib/measuredScoring";
+
 dotenv.config();
+// Default OFF. Only the server selects the new policy for fresh normal analyses.
+const measuredScoringEnabled=()=>isMeasuredScoringEnabled(process.env);
 
 const app = express();
 const PORT = 3000;
@@ -2521,7 +2525,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       SYSTEM_PROMPT,
       threeX
     );
-    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique);
+    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled());
     parsedCritique.productionFinishEvidence = productionFinishEvidence;
     parsedCritique.productionScoringVersion = MUD_DIAGNOSTIC_SCORING_VERSION;
     if (isA2PilotRequest()) {
@@ -2644,6 +2648,10 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
     // Only numeric narrative context is saved, never the digest or review policy.
     if(narrativeMeasurements)parsedCritique.auralisNarrativeMeasurements=narrativeMeasurements;
     else delete parsedCritique.auralisNarrativeMeasurements;
+    if(isMeasuredScoringPolicy(parsedCritique)&&!isA2PilotRequest()){
+      const frameRate=/\.mp3$/i.test(req.file.originalname)?readMeasuredMp3FrameSampleRate(req.file.buffer):null;
+      parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,narrativeMeasurements,req.file.size,frameRate!==null,frameRate,parsedCritique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
+    }
     res.json({ critique: parsedCritique });
   } catch (error: any) {
     const a2Context = a2PilotContext.getStore();
@@ -2837,7 +2845,7 @@ app.post("/api/critique-url", async (req, res) => {
       SYSTEM_PROMPT,
       !!threeX
     );
-    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique);
+    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled());
     parsedCritique.productionFinishEvidence = productionFinishEvidence;
     parsedCritique.productionScoringVersion = MUD_DIAGNOSTIC_SCORING_VERSION;
 
@@ -2931,6 +2939,7 @@ app.post("/api/critique-url", async (req, res) => {
     // Ordinary API responses and Excel reports never contain raw A2 commentary.
     withholdA2RawEvidence(parsedCritique);
     delete parsedCritique.auralisNarrativeMeasurements;
+    if(isMeasuredScoringPolicy(parsedCritique)&&!isA2PilotRequest())parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,null,null,false,null,parsedCritique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
     res.json({ critique: parsedCritique });
   } catch (error: any) {
     console.error("Error processing URL critique:", error);
@@ -3054,7 +3063,7 @@ app.post("/api/critique-spotify", async (req, res) => {
     // Validate the genre/subgenre pair BEFORE any sub-metric analysis runs. All of
     // Calls 1-3 are genre-aware, so validating only at the end meant the entire detailed
     // analysis could be computed against an invalid pair and merely relabelled afterwards.
-    if (!isA2PilotRequest()) initializeCalibrationAudit(critique);
+    if (!isA2PilotRequest()) initializeCalibrationAudit(critique,measuredScoringEnabled());
     validateGenrePair(critique);
       console.log("[Call 1] Starting Sub-Metrics Call 1 (Spotify route)...");
       const subMetricsCall1 = await performSubMetricsCall1(audioPart, critique);
@@ -3120,6 +3129,7 @@ app.post("/api/critique-spotify", async (req, res) => {
     summarizeCalibrationParents(critique);
 
     withholdA2RawEvidence(critique);
+    if(isMeasuredScoringPolicy(critique)&&!isA2PilotRequest())critique.measuredScoringCandidate=buildMeasuredCandidate(critique.vibe,null,null,false,null,critique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
     res.json({
       critique,
       trackInfo: {

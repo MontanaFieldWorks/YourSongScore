@@ -1188,7 +1188,7 @@ test("Stage 3F-5 upload trust boundary is server controlled and activation OFF",
   assert.doesNotMatch(app,/\bAURALIS_REVIEWED_79_SCORING_ENABLED\b/);
   assert.doesNotMatch(app,/\bresolveAuralisReviewedRealShadowContext\b/);
   assert.doesNotMatch(app,/\bplanAuralisReviewed79ScoreIntegration\b/);
-  assert.doesNotMatch(server,/YSS_AURALIS_/);
+  assert.doesNotMatch(server,/YSS_AURALIS_(?!MEASURED_SCORING\b)/);
   assert.match(server,/createHash\("sha256"\)\.update\(req\.file\.buffer\)/);
   assert.doesNotMatch(server,/\bvalidateAuralisOperatorReviewPolicy\b/);
   assert.doesNotMatch(server,/req\.body\.auralisReviewedRecordingPolicy/);
@@ -1228,7 +1228,7 @@ test("Stage 3F-7 operator shutoff defaults OFF and retains double-locked scoring
   const server=await readFile(new URL("../server.ts",import.meta.url),"utf8");
   const app=await readFile(new URL("../src/App.tsx",import.meta.url),"utf8");
   const display=await readFile(new URL("../src/components/CritiqueDisplay.tsx",import.meta.url),"utf8");
-  assert.doesNotMatch(server,/YSS_AURALIS_/);
+  assert.doesNotMatch(server,/YSS_AURALIS_(?!MEASURED_SCORING\b)/);
   assert.doesNotMatch(server,/\bvalidateAuralisOperatorReviewPolicy\b/);
   assert.match(server,/createHash\("sha256"\)\.update\(req\.file\.buffer\)/);
   assert.doesNotMatch(server,/req\.body\.auralisReviewedRecordingPolicy/);
@@ -1327,7 +1327,7 @@ test("Stage 3F-8 production activation requires reviewed real authorization whil
   assert.doesNotMatch(app,/\breviewedShadow\b/);
   assert.doesNotMatch(app,/\breviewed79Authorized\b/);
   assert.doesNotMatch(app,/\bauthorizeAuralisReviewed79Execution\b/);
-  assert.doesNotMatch(server,/YSS_AURALIS_/);
+  assert.doesNotMatch(server,/YSS_AURALIS_(?!MEASURED_SCORING\b)/);
   assert.doesNotMatch(server,/\bvalidateAuralisOperatorReviewPolicy\b/);
   assert.match(server,/createHash\("sha256"\)\.update\(req\.file\.buffer\)/);
   assert.match(report,/getAuralisReviewed79ReportRows\(critique\)/);
@@ -1941,7 +1941,7 @@ test("Historical paired shadow retains exact WAV identity and A2 lineage without
   const app=await readFile(new URL("../src/App.tsx",import.meta.url),"utf8");
   const server=await readFile(new URL("../server.ts",import.meta.url),"utf8");
   assert.doesNotMatch(app,/\bAURALIS_REVIEWED_79_SCORING_ENABLED\b/);
-  assert.doesNotMatch(server,/YSS_AURALIS_/);
+  assert.doesNotMatch(server,/YSS_AURALIS_(?!MEASURED_SCORING\b)/);
   assert.doesNotMatch(server,/\bvalidateAuralisPairedOperatorReviewPolicy\b/);
   assert.doesNotMatch(server,/\bpairedActivationMode\b/);
   assert.doesNotMatch(server,/req\.body\.auralisPairedScoringAuthorized/);
@@ -2003,7 +2003,7 @@ test("Hybrid Auralis inputs prefer validated measured quantities, retain compara
   for(const [flatness,air,expected] of [[0.8,10,null],[0.4,10,86],[0.8,0.1,86],[0.4,0.1,82],[undefined,undefined,null]])assert.equal(m.deriveGainInvariantMixCap(flatness,air).cap,expected);
   const app=await readFile(new URL("../src/App.tsx",import.meta.url),"utf8");
   const server=await readFile(new URL("../server.ts",import.meta.url),"utf8");
-  assert.doesNotMatch(server,/process\.env\.YSS_AURALIS_/);
+  assert.doesNotMatch(server,/process\.env\.YSS_AURALIS_(?!MEASURED_SCORING\b)/);
   assert.doesNotMatch(app,/\b(?:executeAuralisReviewed79Score|authorizeAuralisCarryOnPairedExecution|resolveAuralisReviewedRealShadowContext)\s*\(/);
   assert.match(app,/deriveGainInvariantMixCap\(midrangeFlatness,relativeAirPct\)/);
   assert.doesNotMatch(app,/bassBandEnergy\s*>\s*87|lowMidBandEnergy\s*>\s*75|coreMidBandEnergy\s*<=\s*50|airBandEnergy\s*<\s*22/);
