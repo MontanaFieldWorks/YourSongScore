@@ -463,8 +463,8 @@ test("Part A normal prompt is symmetric, metric anchors distinct, historical UI 
 
 // Phase 1C: immutable measured reference population; numerical fixtures only, no song runs.
 import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METHODS } from "../src/data/auralisReferenceV1.ts";
-import { buildReferenceModel, calculateMeasuredScores, scoreDistance, scoreScalar, referenceCorridor, quantile7, validShares, resolveMeasuredFamily, buildMeasuredCandidate, finalizeMeasuredScoring, hasMeasuredMp3FrameSequence, readMeasuredMp3FrameSampleRate, isMeasuredScoringEnabled, buildEncodingDisclosure, describeEncodingDisclosure } from "../src/lib/measuredScoring.ts";
-import { isMeasuredScoringV1, getMeasuredCompositeShares } from "../src/lib/scoringCalibration.ts";
+import { buildReferenceModel, calculateMeasuredScores, calculateMeasuredScoresV2, scoreDirectional, reconcileMeasuredAuthority, scoreDistance, scoreScalar, referenceCorridor, quantile7, validShares, resolveMeasuredFamily, buildMeasuredCandidate, finalizeMeasuredScoring, hasMeasuredMp3FrameSequence, readMeasuredMp3FrameSampleRate, isMeasuredScoringEnabled, buildEncodingDisclosure, describeEncodingDisclosure } from "../src/lib/measuredScoring.ts";
+import { isMeasuredScoringV1, isMeasuredScoringV2, getMeasuredCompositeShares, getMeasuredParentChanges } from "../src/lib/scoringCalibration.ts";
 const refRows=(family)=>AURALIS_REFERENCE_V1.filter(r=>r.family===family);
 const scores3=(s)=>[s.spectralMatch?.score,s.dynamicVariety?.score,s.transientPunch?.score];
 const nestedExpected=[[1,93,90,93],[5,88,88,93],[7,88,88,93],[14,88,93,93],[15,93,85,85],[20,93,93,93],[21,88,93,93],[26,93,85,85],[33,93,90,90],[35,93,93,88],[36,93,93,85],[37,90,90,90],[38,93,90,90],[39,93,90,93],[40,90,85,90],[41,85,90,88],[42,90,93,85],[43,85,93,85],[44,79,93,85],[45,93,85,93],[46,90,85,93],[47,93,90,93],[48,93,88,90],[49,93,93,90],[50,93,93,93],[51,93,85,90],[52,93,93,90],[53,93,90,93],[54,90,90,85],[55,90,93,93]];
@@ -548,7 +548,7 @@ const measuredFixture=()=>{
  const raw={version:"auralis-narrative-v1",sampleRate:r.sampleRate,sampleCount:r.sampleCount,channelCount:r.channelCount,bandPowerSharePct:b,lowToUpperDb:10*Math.log10(b[1]/b.slice(3).reduce((a,v)=>a+v,0)),integratedLufs:r.integratedLufs,loudnessRangeLu:r.loudnessRangeLu,crestFactorDb:r.crestFactorDb,samplePeakDbfs:r.samplePeakDbfs,peakTimeSec:null,peakLufs:null,openingRiseLu:null};
  const m=()=>metric(85,{qualityTier:"PROFESSIONAL"});
  const c={vibe:{genre:"Rock",subgenre:"Heritage Rock / Mainstream Rock"},scores:{commercialReadiness:85,overallProduction:85},performance:{instrumentalScore:85},subMetricsCall1:{spectralMatch:m(),dynamicVariety:m()},subMetricsCall3:{instrumentalStagingSubs:{transientPunch:m(),timelineGridCohesion:m(),melodicStaging:m(),instrumentalWarmth:m()},compositionFlowSubs:{hookPlacement:m(),sectionalContrast:m()}},auralisNarrativeMeasurements:raw};
- initializeCurrentCalibrationAudit(c,true);captureCalibrationCall(c,1);captureCalibrationCall(c,3);applyCalibrationReconciledEvidence(c);
+ initializeCurrentCalibrationAudit(c,"measured-scoring-v1");captureCalibrationCall(c,1);captureCalibrationCall(c,3);applyCalibrationReconciledEvidence(c);
  const file={name:"fixture.mp3",size:r.encodedBytes},packet={encodedSha256:"a".repeat(64),measurements:raw},lineage={status:"VERIFIED",pcmIdentityStatus:"VERIFIED",encodedSha256Status:"CAPTURED_PRIVATE",sourceFormat:"UNVERIFIED",decodedSampleRate:raw.sampleRate,workerSampleRate:raw.sampleRate,decodedSamples:raw.sampleCount,workerSamples:raw.sampleCount,decodedChannels:raw.channelCount,workerChannels:raw.channelCount};
  c.measuredScoringCandidate=buildMeasuredCandidate(c.vibe,raw,file.size,true);
  return {c,file,packet,lineage};
@@ -606,7 +606,7 @@ test("Phase 1C conservative MP3 format eligibility and server/browser integratio
  assert.equal((server.match(/if \(!isA2PilotRequest\(\)\) initializeCalibrationAudit\([^\n]+measuredScoringEnabled\(\)\)/g)||[]).length,3);
  assert.ok(server.includes("readMeasuredMp3FrameSampleRate(req.file.buffer)"));
  assert.ok(server.includes("req.file.size,frameRate!==null,frameRate"));
- assert.ok(app.includes("isMeasuredScoringV1(critique)?null:revised"));
+ assert.ok(app.includes("isMeasuredScoringPolicy(critique)?null:revised"));
  assert.ok(app.includes("completeMeasuredScoring(overriddenCritique,selectedFile,narrativeEvidence?.narrativePacket,auralisEvidence?.sourceLineage)"));
  assert.ok(app.includes("completeMeasuredScoring(overriddenFinalCritique,queuedEvidenceFile,queuedEvidence?.narrativePacket,queuedEvidence?.sourceLineage)"));
  assert.ok(app.includes("completeMeasuredScoring(critique,file,batchPacket,batchLineage)"));
@@ -621,7 +621,7 @@ test("Phase 1C N1 fallback retains the actual listening-calibration result and e
    delete fixture.measuredScoringCandidate;
    fixture.subMetricsCall1.spectralMatch=metric(original,{strengths:[],weaknesses});
    const normal=structuredClone(fixture),measured=structuredClone(fixture);
-   for(const [c,policy] of [[normal,false],[measured,true]]){
+   for(const [c,policy] of [[normal,false],[measured,"measured-scoring-v1"]]){
      initializeCurrentCalibrationAudit(c,policy);
      captureCalibrationCall(c,1);captureCalibrationCall(c,3);
      applyCalibrationReconciledEvidence(c);
@@ -699,7 +699,8 @@ test("Phase 1C N5 runtime activation policy requires exact server opt-in",()=>{
  }
  const c={};assert.equal(isMeasuredScoringEnabled({YSS_AURALIS_MEASURED_SCORING:"true"}),true);
  initializeCurrentCalibrationAudit(c,isMeasuredScoringEnabled({YSS_AURALIS_MEASURED_SCORING:"true"}));
- assert.equal(c.calibrationAudit.version,"measured-scoring-v1");
+ assert.equal(c.calibrationAudit.version,"measured-scoring-v2");
+ assert.equal(isMeasuredScoringV2(c),true);
  const prior=JSON.stringify(c);initializeCurrentCalibrationAudit(c,isMeasuredScoringEnabled({}));
  assert.equal(JSON.stringify(c),prior);
 });
@@ -757,4 +758,146 @@ test("Phase 1D local harness uses actual candidate math only after MP3 and ident
  assert.match(html,/if \(validationMode\) \{ \/\* Phase 1D never autoruns/);
  assert.match(html,/referenceRun.disabled=!allowedHost\|\|referenceAttempted\|\|!referenceConsent.checked/);
  assert.match(html,/validationMode\?"auralis-validation-":"auralis-reference-"/);
+});
+
+
+// Phase 1E: replay saved Phase 1D numeric measurements only, not audio or production packets.
+// Frozen JSON-derived inputs, including positive/negative sample peaks without clamping.
+const phase1eControls=[
+ ["Pristine","ROCK",[6.400453174554602,35.54552549593415,16.60380043882136,32.09153602103889,8.136166968069759,0.8777855400773776,0.3447323615038698],6.307943641240408,16.067347237740023,-15.010487164588799,-1.703661228174902,[93,93,88],[93,93,93]],
+ ["Problem EQ","ROCK",[5.404765978388058,31.627771128922593,13.549757065029308,37.76354873394403,10.668043415375832,0.6961305697414844,0.28998310859868603],7.149964229749926,15.552892526733478,-13.93343512375226,-1.4989491331734697,[93,90,90],[93,93,93]],
+ ["Gain","ROCK",[6.401201853468185,35.547418535668726,16.607407083325693,32.09068417784128,8.130706960378252,0.8758072218259156,0.34677416749193823],6.306312598965235,16.052742971096624,-21.016765385573972,-7.724184922859791,[93,93,88],[93,93,93]],
+ ["Reduced Dynamics","ROCK",[6.629813374129546,36.70825835621319,17.601124619874064,30.326858775280733,7.416590264064247,0.9235436348616137,0.3938109755766079],1.0770055866348613,18.410476822273672,-18.79173582293479,-3.085303178339347,[93,79,85],[93,79,93]],
+ ["Reduced Transients","ROCK",[4.400216969130477,25.001694675288423,19.079380751914517,40.43424935222957,10.16091039985575,0.6821832378316077,0.24136461374967014],4.8415225906108486,10.61025274202856,-10.530748034698224,-2.9792795207878084,[90,93,90],[90,93,90]],
+ ["Country","COUNTRY",[6.378409059459267,37.49688646309882,14.465750287350135,18.87891417391457,18.694966141127505,3.3424483332576425,0.7426255417920774],5.32006317591039,14.973793484320721,-11.43973673096995,-.0006746145317229914,[71,93,93],[71,93,93]]
+];
+test("Phase 1E C1-C2 revised nested held-out reference distributions, v1 preserved",()=>{
+ const hist=(scores)=>scores.reduce((o,v)=>(o[v]=(o[v]??0)+1,o),{});
+ const ds=[],ps=[];
+ for(const r of AURALIS_REFERENCE_V1){
+  const model=buildReferenceModel(refRows(r.family).filter(x=>x.id!==r.id),true);
+  const old=calculateMeasuredScores(r,model),next=calculateMeasuredScoresV2(r,model);
+  assert.deepEqual(next.spectralMatch,old.spectralMatch);
+  assert.deepEqual(next.crestDiagnostic,old.crestDiagnostic);
+  assert.ok(next.dynamicVariety.score>=old.dynamicVariety.score);
+  assert.ok(next.transientPunch.score>=old.transientPunch.score);
+  assert.equal(next.transientPunch.value,r.samplePeakDbfs-r.integratedLufs);
+  ds.push(next.dynamicVariety.score);ps.push(next.transientPunch.score);
+  assert.deepEqual(scores3(calculateMeasuredScoresV2({...r,integratedLufs:r.integratedLufs-6,samplePeakDbfs:r.samplePeakDbfs-6},model)),scores3(next));
+ }
+ assert.deepEqual(hist(ds),{93:21,90:4,88:3,85:2});
+ assert.deepEqual(hist(ps),{93:21,90:5,88:2,85:2});
+});
+test("Phase 1E directional threshold inclusivity, monotonicity, reachable LRA tiers, malformed input",()=>{
+ for(const family of ["ROCK","COUNTRY"]){
+  const m=buildReferenceModel(refRows(family));
+  for(const [kind,c] of [["LRA",m.lra],["PLR",m.plr]]){
+   const r=scoreDirectional(c.median,c,kind);
+   for(const t of r.thresholds.slice(0,6)){
+    assert.equal(scoreDirectional(t.min,c,kind).score,t.score);
+    assert.ok(scoreDirectional(t.min-1e-8,c,kind).score<t.score);
+   }
+   let prev=58;const visited=new Set();
+   for(let x=0;x<=40;x+=.001){const tier=scoreDirectional(x,c,kind).score;assert.ok(tier>=prev);prev=tier;visited.add(tier);}
+   if(kind==="LRA")assert.equal(visited.size,7);
+   assert.equal(scoreDirectional(NaN,c,kind),null);
+   assert.equal(scoreDirectional(1,null,kind),null);
+   assert.equal(scoreDirectional(1,{...c,iqr:0},kind),null);
+   assert.equal(scoreDirectional(c.max+100,c,kind).score,93);
+  }
+  assert.equal(scoreDirectional(-1,m.lra,"LRA"),null);
+ }
+});
+test("Phase 1E six frozen local measurement controls replay: directions and gain invariance",()=>{
+ const results=phase1eControls.map(([label,family,bandPowerSharePct,loudnessRangeLu,crestFactorDb,integratedLufs,samplePeakDbfs,expectedOld,expected])=>{
+  const m={bandPowerSharePct,loudnessRangeLu,crestFactorDb,integratedLufs,samplePeakDbfs};
+  const model=buildReferenceModel(refRows(family)),old=calculateMeasuredScores(m,model),next=calculateMeasuredScoresV2(m,model);
+  assert.deepEqual(scores3(old),expectedOld,label);assert.deepEqual(scores3(next),expected,label);
+  assert.deepEqual(next.spectralMatch,old.spectralMatch,label);
+  return next;
+ });
+ assert.deepEqual(scores3(results[0]),scores3(results[2]));
+ assert.ok(results[1].spectralMatch.value>results[0].spectralMatch.value);
+ assert.ok(results[3].dynamicVariety.score<results[0].dynamicVariety.score);
+ assert.ok(results[4].transientPunch.score<results[0].transientPunch.score);
+ assert.equal(reconcileMeasuredAuthority("spectralMatch",results[5].spectralMatch.score,93,"LIMITED_EVIDENCE",[]).final,85);
+});
+test("Phase 1E authority truth table: floors, conflict, 96 agreement, listening fallback and severity",()=>{
+ const material={...weakness,severity:"STRUCTURAL",impact:"MATERIAL",recurrence:"THROUGHOUT"};
+ const severe={...material,impact:"SEVERE"};
+ const repeated={...weakness,severity:"RECURRING",impact:"NOTICEABLE",recurrence:"REPEATED"};
+ const check=(k,measured,prior,status,ws,final,authority,assessment)=>{
+  const r=reconcileMeasuredAuthority(k,measured,prior,status,ws);
+  assert.equal(r.final,final);assert.equal(r.authority,authority);assert.equal(r.status,assessment);
+  return r;
+ };
+ check("spectralMatch",null,71,"SUPPORTED",[material],71,"LISTENING_ONLY","SUPPORTED");
+ check("spectralMatch",null,58,"LIMITED_EVIDENCE",[],58,"LISTENING_ONLY","LIMITED_EVIDENCE");
+ check("spectralMatch",null,null,null,[],null,"UNAVAILABLE","UNAVAILABLE");
+ assert.equal(check("spectralMatch",93,71,"SUPPORTED",[material],71,"LISTENING_PRESERVED","SUPPORTED").conflict,true);
+ check("spectralMatch",58,79,"SUPPORTED",[repeated],79,"LISTENING_PRESERVED","SUPPORTED");
+ check("spectralMatch",93,79,"LIMITED_EVIDENCE",[],93,"MEASURED","MEASURED");
+ check("spectralMatch",88,93,"SUPPORTED",[],88,"MEASURED","MEASURED");
+ check("spectralMatch",93,96,"SUPPORTED",[],96,"MEASURED_CONFIRMED","MEASURED");
+ check("spectralMatch",90,96,"SUPPORTED",[],90,"MEASURED","MEASURED");
+ check("spectralMatch",71,96,"SUPPORTED",[],85,"MEASURED","LIMITED_EVIDENCE");
+ check("spectralMatch",93,96,"LIMITED_EVIDENCE",[],93,"MEASURED","MEASURED");
+ for(const k of ["dynamicVariety","transientPunch"]){
+  for(const s of [79,71,58])assert.equal(check(k,s,93,"SUPPORTED",[],79,"MEASURED","LIMITED_EVIDENCE").audibleWeaknessCorroborated,false);
+  check(k,58,93,"LIMITED_EVIDENCE",[material],71,"MEASURED_CONFIRMED","MEASURED");
+  check(k,58,93,"LIMITED_EVIDENCE",[severe],58,"MEASURED_CONFIRMED","MEASURED");
+  check(k,58,93,"LIMITED_EVIDENCE",[repeated],79,"MEASURED_CONFIRMED","MEASURED");
+ }
+ check("spectralMatch",58,93,"LIMITED_EVIDENCE",[weakness],85,"MEASURED","LIMITED_EVIDENCE");
+ check("spectralMatch",58,93,"LIMITED_EVIDENCE",[material],71,"MEASURED_CONFIRMED","MEASURED");
+ check("spectralMatch",93,88,"SUPPORTED",[{...weakness,severity:"NOTICEABLE_LIMITED",impact:"NOTICEABLE"}],88,"MEASURED_CONFIRMED","MEASURED");
+});
+const phase1eFixture=()=>{
+ const f=measuredFixture();f.c.calibrationAudit.version="measured-scoring-v2";
+ f.c.measuredScoringCandidate=buildMeasuredCandidate(f.c.vibe,f.packet.measurements,f.file.size,true,null,"measured-scoring-v2");
+ return f;
+};
+test("Phase 1E versioned candidate, finalization and parent change; frozen v1 preserved",()=>{
+ const f=phase1eFixture();
+ const proposed=f.c.measuredScoringCandidate;
+ assert.equal(proposed.version,"measured-scoring-v2");assert.ok(proposed.referenceResults);
+ assert.equal(finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage),true);
+ const a=f.c.measuredScores;
+ assert.equal(a.version,"measured-scoring-v2");
+ assert.deepEqual(a.referenceReleaseYears,{min:1970,max:2025});
+ for(const k of ["spectralMatch","dynamicVariety","transientPunch"]){
+  const x=a.metrics[k];assert.equal(x.authority,"MEASURED");
+  assert.equal(x.actualContributionChange,x.finalContribution-85);
+  assert.deepEqual(x.referenceResult,proposed.referenceResults[k]);
+  assert.equal(x.measurementConfidence,"VALIDATED");
+  assert.equal(x.audibleWeaknessCorroborated,false);
+ }
+ summarizeCalibrationParents(f.c);
+ assert.equal(getMeasuredCompositeShares(f.c)["scores.commercialReadiness"],30);
+ assert.equal(getMeasuredCompositeShares(f.c)["performance.instrumentalScore"],25);
+ for(const change of Object.values(getMeasuredParentChanges(f.c)))assert.equal(change.delta,change.final-change.listening);
+ const before=JSON.stringify(f.c);assert.equal(isFrozenCalibrationReport(f.c),true);
+ assert.equal(finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage),false);assert.equal(JSON.stringify(f.c),before);
+});
+test("Phase 1E fail-closed v2 packet/version/applicability/family and evidence-preserving fallback",()=>{
+ for(const change of [
+  f=>{f.lineage.pcmIdentityStatus="UNVERIFIED"},
+  f=>{f.file.size++},
+  f=>{f.c.vibe={genre:"Country",subgenre:"wrong"}},
+  f=>{f.c.measuredScoringCandidate=buildMeasuredCandidate(f.c.vibe,f.packet.measurements,f.file.size,true)},
+  f=>{f.c.measuredScoringCandidate.referenceResults=null},
+  f=>{f.c.measuredScoringCandidate=buildMeasuredCandidate(f.c.vibe,null,null,false,null,"measured-scoring-v2")}
+ ]){
+  const f=phase1eFixture();change(f);
+  const node=f.c.subMetricsCall1.spectralMatch,row=f.c.calibrationAudit.metrics["subMetricsCall1.spectralMatch"];
+  node.score=71;node.calibrationAssessmentStatus="SUPPORTED";row.assessmentStatus="SUPPORTED";row.contribution=71;
+  finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage);
+  assert.equal(f.c.measuredScores.metrics.spectralMatch.authority,"LISTENING_ONLY");
+  assert.equal(node.score,71);assert.equal(node.calibrationAssessmentStatus,"SUPPORTED");
+  assert.equal(f.c.measuredScores.metrics.spectralMatch.actualContributionChange,0);
+ }
+ const f=phase1eFixture();f.c.subMetricsCall1.spectralMatch.applicable=false;f.c.subMetricsCall3Failed=true;
+ finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage);
+ assert.equal(f.c.measuredScores.metrics.spectralMatch.authority,"NOT_APPLICABLE");
+ assert.equal(f.c.measuredScores.metrics.transientPunch.authority,"UNAVAILABLE");
 });

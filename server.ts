@@ -9,7 +9,7 @@ import { GoogleGenAI as A2PilotGoogleGenAI } from "@google/genai-a2-pilot";
 import dotenv from "dotenv";
 import { GENRE_MAP } from "./src/data/musicData";
 import { parseAuralisNarrativePacket, formatAuralisNarrativeContext, selectAuralisHybridInputs, computeMixBalanceScore, markMudPreventionDiagnosticOnly, MUD_DIAGNOSTIC_SCORING_VERSION } from "./src/lib/mudPreventionDiagnostic";
-import { isMeasuredScoringV1, usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure } from "./src/lib/scoringCalibration";
+import { isMeasuredScoringPolicy, usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure } from "./src/lib/scoringCalibration";
 import { captureA2ServerProductionInputs, captureA2ServerMixInputs, captureA2ServerSpectralScore } from "./src/lib/a2ScoringProvenance";
 import { withholdA2RawEvidence, getRestrictedA2RawEvidence } from "./src/lib/a2InternalEvidence";
 import { describeLowEndGateFactors, captureA2OriginalAssertionSnapshot } from "./src/lib/sourceVerificationDiagnostics";
@@ -2648,9 +2648,9 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
     // Only numeric narrative context is saved, never the digest or review policy.
     if(narrativeMeasurements)parsedCritique.auralisNarrativeMeasurements=narrativeMeasurements;
     else delete parsedCritique.auralisNarrativeMeasurements;
-    if(isMeasuredScoringV1(parsedCritique)&&!isA2PilotRequest()){
+    if(isMeasuredScoringPolicy(parsedCritique)&&!isA2PilotRequest()){
       const frameRate=/\.mp3$/i.test(req.file.originalname)?readMeasuredMp3FrameSampleRate(req.file.buffer):null;
-      parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,narrativeMeasurements,req.file.size,frameRate!==null,frameRate);
+      parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,narrativeMeasurements,req.file.size,frameRate!==null,frameRate,parsedCritique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
     }
     res.json({ critique: parsedCritique });
   } catch (error: any) {
@@ -2939,7 +2939,7 @@ app.post("/api/critique-url", async (req, res) => {
     // Ordinary API responses and Excel reports never contain raw A2 commentary.
     withholdA2RawEvidence(parsedCritique);
     delete parsedCritique.auralisNarrativeMeasurements;
-    if(isMeasuredScoringV1(parsedCritique)&&!isA2PilotRequest())parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,null,null,false);
+    if(isMeasuredScoringPolicy(parsedCritique)&&!isA2PilotRequest())parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,null,null,false,null,parsedCritique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
     res.json({ critique: parsedCritique });
   } catch (error: any) {
     console.error("Error processing URL critique:", error);
@@ -3129,7 +3129,7 @@ app.post("/api/critique-spotify", async (req, res) => {
     summarizeCalibrationParents(critique);
 
     withholdA2RawEvidence(critique);
-    if(isMeasuredScoringV1(critique)&&!isA2PilotRequest())critique.measuredScoringCandidate=buildMeasuredCandidate(critique.vibe,null,null,false);
+    if(isMeasuredScoringPolicy(critique)&&!isA2PilotRequest())critique.measuredScoringCandidate=buildMeasuredCandidate(critique.vibe,null,null,false,null,critique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
     res.json({
       critique,
       trackInfo: {

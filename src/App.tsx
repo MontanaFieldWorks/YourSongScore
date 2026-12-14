@@ -15,7 +15,7 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
 import { finalizeMeasuredScoring } from "./lib/measuredScoring";
-import { isMeasuredScoringV1, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
+import { isMeasuredScoringPolicy, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -476,7 +476,7 @@ export default function App() {
   const completeMeasuredScoring=(critique:CritiqueData,file:File|null,packet:unknown,lineage:unknown)=>{
     if(finalizeMeasuredScoring(critique,file,packet,lineage)){
       summarizeCalibrationParents(critique);
-      captureCalibrationStage(critique,"MEASURED_FINAL","Final reference-conformance authority and existing weighted parents");
+      captureCalibrationStage(critique,"MEASURED_FINAL","Final measured/listening authority and existing weighted parents");
     }
   };
 
@@ -614,11 +614,11 @@ export default function App() {
     const calibrationDynamics = getCalibrationDynamicsCaps(measuredLra,measuredDynamicRange,selected.loudnessRangeLu.source);
     const revised = !!critique.calibrationAudit;
     const modulationCap = revised ? null : formerModulationCap;
-    const varietyCap = isMeasuredScoringV1(critique)?null:revised ? calibrationDynamics.activeVarietyCap : modulationCap !== null ? Math.min(86, modulationCap + 7) : null;
+    const varietyCap = isMeasuredScoringPolicy(critique)?null:revised ? calibrationDynamics.activeVarietyCap : modulationCap !== null ? Math.min(86, modulationCap + 7) : null;
     if(critique.calibrationAudit) Object.assign(critique.calibrationAudit.hypotheticalCaps,{
       formerLraCeiling:calibrationDynamics.formerLraCap,formerLegacyContrastCeiling:calibrationDynamics.formerContrastCap,
       formerModulationCeiling:calibrationDynamics.formerModulationCap,formerVarietyCeiling:calibrationDynamics.formerVarietyCap});
-    if(isMeasuredScoringV1(critique)&&critique.calibrationAudit)critique.calibrationAudit.hypotheticalCaps.measuredPolicyFormerActiveVarietyCap=calibrationDynamics.activeVarietyCap;
+    if(isMeasuredScoringPolicy(critique)&&critique.calibrationAudit)critique.calibrationAudit.hypotheticalCaps.measuredPolicyFormerActiveVarietyCap=calibrationDynamics.activeVarietyCap;
 
     const call1 = critique.subMetricsCall1;
     const call2 = critique.subMetricsCall2;

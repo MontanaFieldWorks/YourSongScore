@@ -3,8 +3,11 @@ import { GENRE_MAP } from "../data/musicData.ts";
 import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METHODS } from "../data/auralisReferenceV1.ts";
 import type { ReferenceRecord } from "../data/auralisReferenceV1.ts";
 import { validateAuralisNarrativeMeasurements } from "./mudPreventionDiagnostic.ts";
+import { checkMetricEvidence } from "./scoringCalibration.ts";
 
 export const MEASURED_SCORING_VERSION = "measured-scoring-v1" as const;
+export const MEASURED_SCORING_V2 = "measured-scoring-v2" as const;
+export type MeasuredPolicyVersion = typeof MEASURED_SCORING_VERSION | typeof MEASURED_SCORING_V2;
 export const GUARD_IQR = 0.5;
 export const MIN_REFERENCE_COUNT = 12;
 // Runtime policy used by the server; browser inputs never select this policy.
@@ -77,7 +80,7 @@ export function buildReferenceModel(rows:readonly ReferenceRecord[],validationFo
     loudness:referenceCorridor(rows.map(r=>r.integratedLufs))};
 }
 export type MetricResult={
-  score:MeasuredTier; value:number; corridor:Corridor; rule:"LINEAR_RMS_ONE_SIDED"|"SCALAR_UPPER_TAIL_PROTECTED";
+  score:MeasuredTier; value:number; corridor:Corridor; rule:"LINEAR_RMS_ONE_SIDED"|"SCALAR_UPPER_TAIL_PROTECTED"|"LRA_DIRECTIONAL_V2"|"PLR_DIRECTIONAL_V2";
   departureIqr:number; upperTailProtected:boolean;
   thresholds:{score:MeasuredTier;min:number|null;max:number|null}[];
   bandShares?:number[]; bandZ?:number[]; bandCorridors?:Corridor[];
@@ -104,6 +107,20 @@ export function scoreScalar(value:unknown,c:Corridor|null):MetricResult|null {
     departureIqr:value<c.min?(c.min-value)/c.iqr:value>c.max?(value-c.max)/c.iqr:0,
     upperTailProtected:value>c.max,thresholds};
 }
+// C1/C2: directional engineering candidates, not perceptual quality boundaries.
+export function scoreDirectional(value:unknown,c:Corridor|null,kind:"LRA"|"PLR"):MetricResult|null {
+  if(!finite(value)||!c||!finite(c.iqr)||c.iqr<=1e-9*Math.max(1,Math.abs(c.q25),Math.abs(c.q75))||
+     !finite(c.min)||!finite(c.q10)||!finite(c.q25)||c.min>c.q10||c.q10>c.q25||
+     (kind==="LRA"&&(value<0||c.min<=0)))return null;
+  const b=Math.max(c.min/2,c.min-GUARD_IQR*c.iqr);
+  const low=kind==="LRA"?[b,b/2,b/4]:[c.min-1.5,c.min-3,c.min-4.5];
+  const limits=[c.q25,c.q10,c.min,...low];
+  if(limits.some((v,i)=>!finite(v)||(i>0&&v>limits[i-1])))return null;
+  const thresholds:MetricResult["thresholds"]=limits.map((min,i)=>({score:tiers[i],min,max:null}));
+  thresholds.push({score:58,min:null,max:null});
+  return {score:choose(value,thresholds),value,corridor:c,rule:kind==="LRA"?"LRA_DIRECTIONAL_V2":"PLR_DIRECTIONAL_V2",
+    departureIqr:Math.max(0,(c.min-value)/c.iqr),upperTailProtected:value>c.max,thresholds};
+}
 export type MeasurementInput={bandPowerSharePct:readonly number[]|null;loudnessRangeLu:number|null;crestFactorDb:number|null;integratedLufs:number|null;samplePeakDbfs:number|null};
 export type CalculatedScores={spectralMatch:MetricResult|null;dynamicVariety:MetricResult|null;transientPunch:MetricResult|null;crestDiagnostic:MetricResult|null};
 export function calculateMeasuredScores(m:MeasurementInput,model:ReferenceModel):CalculatedScores {
@@ -114,6 +131,12 @@ export function calculateMeasuredScores(m:MeasurementInput,model:ReferenceModel)
     dynamicVariety:finite(m.loudnessRangeLu)&&m.loudnessRangeLu>=0?scoreScalar(m.loudnessRangeLu,model.lra):null,
     transientPunch:scoreScalar(plr,model.plr),
     crestDiagnostic:finite(m.crestFactorDb)&&m.crestFactorDb>=0?scoreScalar(m.crestFactorDb,model.crest):null};
+}
+export function calculateMeasuredScoresV2(m:MeasurementInput,model:ReferenceModel):CalculatedScores {
+  const historical=calculateMeasuredScores(m,model);
+  const plr=finite(m.samplePeakDbfs)&&finite(m.integratedLufs)?m.samplePeakDbfs-m.integratedLufs:null;
+  return {...historical,dynamicVariety:scoreDirectional(m.loudnessRangeLu,model.lra,"LRA"),
+    transientPunch:scoreDirectional(plr,model.plr,"PLR")};
 }
 // File format eligibility is conservative: extension alone is not proof of MP3.
 // Check consecutive MPEG Layer III frames after an optional ID3v2 tag.
@@ -147,13 +170,13 @@ export function hasMeasuredMp3FrameSequence(bytes:Uint8Array):boolean {
 }
 const emptyScores=():CalculatedScores=>({spectralMatch:null,dynamicVariety:null,transientPunch:null,crestDiagnostic:null});
 export type MeasuredCandidate={
-  version:typeof MEASURED_SCORING_VERSION; referenceVersion:typeof AURALIS_REFERENCE_VERSION;
+  version:MeasuredPolicyVersion; referenceVersion:typeof AURALIS_REFERENCE_VERSION;
   family:ReferenceFamily|null; referenceCount:number; distanceFoldCount:number;
   formatEligible:boolean; encodedBytes:number|null; estimatedEncodedBitrateBps:number|null;
   mp3FrameHeaderSampleRateHz:number|null;
-  reason:string; results:CalculatedScores; loudness:{integratedLufs:number|null;samplePeakDbfs:number|null;corridor:Corridor|null;scoringImpact:"NONE"}|null;
+  reason:string; results:CalculatedScores; referenceResults?:CalculatedScores; loudness:{integratedLufs:number|null;samplePeakDbfs:number|null;corridor:Corridor|null;scoringImpact:"NONE"}|null;
 };
-export function buildMeasuredCandidate(vibe:unknown,raw:unknown,encodedBytes:unknown,formatEligible:boolean,frameHeaderRate:unknown=null):MeasuredCandidate {
+export function buildMeasuredCandidate(vibe:unknown,raw:unknown,encodedBytes:unknown,formatEligible:boolean,frameHeaderRate:unknown=null,version:MeasuredPolicyVersion=MEASURED_SCORING_VERSION):MeasuredCandidate {
   const family=resolveMeasuredFamily(vibe), rows=AURALIS_REFERENCE_V1.filter(r=>r.family===family);
   const m=validateAuralisNarrativeMeasurements(raw);
   const bytes=Number.isSafeInteger(encodedBytes)&&Number(encodedBytes)>0&&Number(encodedBytes)<=24*1024*1024?Number(encodedBytes):null;
@@ -161,11 +184,13 @@ export function buildMeasuredCandidate(vibe:unknown,raw:unknown,encodedBytes:unk
   const model=buildReferenceModel(rows);
   const reason=!eligible?"UNSUPPORTED_OR_UNBOUND_MP3":!family?"UNRESOLVED_REFERENCE_FAMILY":!model?"REFERENCE_DATA_LIMITED":
     !m?"MEASUREMENT_UNAVAILABLE":"REFERENCE_COMPARISON";
-  return {version:MEASURED_SCORING_VERSION,referenceVersion:AURALIS_REFERENCE_VERSION,
+  const historical=eligible&&m&&model?calculateMeasuredScores(m,model):emptyScores();
+  return {version,referenceVersion:AURALIS_REFERENCE_VERSION,
     family,referenceCount:rows.length,distanceFoldCount:model?.distanceFoldCount??0,
     formatEligible:eligible,encodedBytes:bytes,estimatedEncodedBitrateBps:eligible&&m?bytes!*8/(m.sampleCount/m.sampleRate):null,
     mp3FrameHeaderSampleRateHz:eligible&&finite(frameHeaderRate)&&[8000,11025,12000,16000,22050,24000,32000,44100,48000].includes(frameHeaderRate)?frameHeaderRate:null,
-    reason,results:eligible&&m&&model?calculateMeasuredScores(m,model):emptyScores(),
+    reason,results:version===MEASURED_SCORING_V2&&eligible&&m&&model?calculateMeasuredScoresV2(m,model):historical,
+    ...(version===MEASURED_SCORING_V2?{referenceResults:historical}:{}),
     loudness:eligible&&m?{integratedLufs:m.integratedLufs,samplePeakDbfs:m.samplePeakDbfs,corridor:model?.loudness??null,scoringImpact:"NONE"}:null};
 }
 const paths={
@@ -173,11 +198,60 @@ const paths={
   dynamicVariety:"subMetricsCall1.dynamicVariety",
   transientPunch:"subMetricsCall3.instrumentalStagingSubs.transientPunch"
 } as const;
-type MetricKey=keyof typeof paths;
-export type MeasuredMetricAudit={path:string;authority:"MEASURED"|"LISTENING_ESTIMATE"|"NOT_APPLICABLE"|"UNAVAILABLE";reason:string;
+export type MetricKey=keyof typeof paths;
+export type MeasuredMetricAudit={path:string;authority:"MEASURED"|"MEASURED_CONFIRMED"|"LISTENING_ESTIMATE"|"LISTENING_PRESERVED"|"LISTENING_ONLY"|"NOT_APPLICABLE"|"UNAVAILABLE";reason:string;
   rawMeasuredTier:MeasuredTier|null;finalContribution:number|null;result:MetricResult|null;
   geminiTier:string|null;geminiMappedScore:number|null;geminiEvidenceScore:number|null;
-  geminiEvidenceStatus:string|null;geminiCommentary:string;measuredCommentary:string|null};
+  geminiEvidenceStatus:string|null;geminiCommentary:string;measuredCommentary:string|null;
+  referenceResult?:MetricResult|null; actualContributionChange?:number|null;
+  measurementConfidence?:"VALIDATED"|"UNAVAILABLE"; audibleWeaknessCorroborated?:boolean;
+  decisionAssessmentStatus?:string; measurementAloneFloor?:number; conflict?:boolean;
+};
+type AuthorityDecision={authority:MeasuredMetricAudit["authority"];final:number|null;reason:string;status:string;
+  audibleWeaknessCorroborated:boolean;conflict:boolean};
+// C3/C4: accepted findings have already passed source/lyric dependency review.
+// Reuse the listening severity ceilings rather than infer semantics from words or reparse raw provider evidence.
+export function reconcileMeasuredAuthority(key:MetricKey,measured:MeasuredTier|null,prior:number|null,priorStatus:string|null,
+  acceptedWeaknesses:unknown):AuthorityDecision {
+  const listening=finite(prior)&&canonical.has(prior)&&["SUPPORTED","LIMITED_EVIDENCE"].includes(priorStatus??"");
+  const supported=listening&&priorStatus==="SUPPORTED";
+  const weaknessReview=checkMetricEvidence({score:96,weaknesses:acceptedWeaknesses},()=>true,true);
+  const severity=weaknessReview.score??96;
+  const corroborated=severity<85;
+  const decision=(authority:AuthorityDecision["authority"],final:number|null,reason:string,status:string,confirmed=false,conflict=false):AuthorityDecision=>
+    ({authority,final,reason,status,audibleWeaknessCorroborated:confirmed,conflict});
+  if(measured===null||!tiers.includes(measured))return listening?decision("LISTENING_ONLY",prior,"MEASUREMENT_UNAVAILABLE",priorStatus!,corroborated):
+    decision("UNAVAILABLE",null,"LISTENING_AND_MEASUREMENT_UNAVAILABLE","UNAVAILABLE");
+  if(supported&&prior!<85)return decision("LISTENING_PRESERVED",prior,"SUPPORTED_ADVERSE_LISTENING_PRESERVED","SUPPORTED",corroborated,measured!==prior);
+  if(supported&&prior===96&&measured===93&&severity>=93)
+    return decision("MEASURED_CONFIRMED",96,"REFERENCE_TIER_AGREEMENT","MEASURED");
+  const floor=key==="spectralMatch"?85:79;
+  let final:number=measured, reason="MEASURED_PROFESSIONAL_RANGE", confirmed=false, status="MEASURED";
+  if(measured<85){
+    if(corroborated){
+      final=Math.max(measured,severity);
+      reason="MEASURED_ADVERSE_SEVERITY_CORROBORATED";
+      confirmed=true;
+    }else{
+      final=Math.max(measured,floor);
+      reason=key==="spectralMatch"?"SPECTRAL_DEPARTURE_NOT_CONFIRMED_BY_LISTENING":"MEASURED_ADVERSE_NOT_CONFIRMED_BY_LISTENING";
+      status="LIMITED_EVIDENCE"; // confident meter, not confirmed audible defect
+    }
+  }
+  // Accepted consequential weaknesses must not be erased by a higher measured candidate.
+  // This also respects an existing 88 ceiling for an isolated noticeable weakness.
+  if(severity<85&&measured>=85){
+    return decision("LISTENING_PRESERVED",severity,"ACCEPTED_CONSEQUENTIAL_LISTENING_CEILING","SUPPORTED",true,true);
+  }
+  if(severity===88&&final>88){
+    final=88;reason="ACCEPTED_LISTENING_CEILING";confirmed=true;
+  }
+  if(supported&&prior===96&&measured!==93){
+    final=Math.min(final,93);reason="REFERENCE_TIER_DISAGREEMENT; "+reason;
+  }
+  const conflict=!!(supported&&prior!==final);
+  return decision(confirmed?"MEASURED_CONFIRMED":"MEASURED",final,reason,status,corroborated&&confirmed,conflict);
+}
 export type EncodingDisclosure={
   estimatedEncodedBitrateBps:number|null;
   referenceEstimatedBitrateRangeBps:{min:number;max:number}|null;
@@ -223,11 +297,12 @@ export function describeEncodingDisclosure(e:EncodingDisclosure):string {
   ];
   return notes.filter(Boolean).join(" ");
 }
-export type MeasuredScoringReport={version:typeof MEASURED_SCORING_VERSION;referenceVersion:typeof AURALIS_REFERENCE_VERSION;
+export type MeasuredScoringReport={version:MeasuredPolicyVersion;referenceVersion:typeof AURALIS_REFERENCE_VERSION;
   family:ReferenceFamily|null;referenceCount:number;distanceFoldCount:number;reason:string;
   estimatedEncodedBitrateBps:number|null;measurementMethods:typeof AURALIS_REFERENCE_METHODS;
   encodingDisclosure?:EncodingDisclosure;
   guardIqr:number;metrics:Record<MetricKey,MeasuredMetricAudit>;
+  referenceReleaseYears?:{min:number;max:number}|null;
   crestDiagnostic:MetricResult|null;loudness:MeasuredCandidate["loudness"];identity:"BROWSER_PCM_AND_SERVER_ENCODED_BINDING"|"UNAVAILABLE"};
 const bandLabels=["20–60 Hz","60–250 Hz","250–500 Hz","500 Hz–2 kHz","2–6 kHz","6–11 kHz","11–20 kHz"];
 function describe(key:MetricKey,result:MetricResult,family:ReferenceFamily,n:number):string {
@@ -248,13 +323,33 @@ function describe(key:MetricKey,result:MetricResult,family:ReferenceFamily,n:num
   }
   return prefix+detail+" Reference conformance is not an audible defect or artistic-quality verdict.";
 }
+function referenceReleaseYears(family:ReferenceFamily|null):{min:number;max:number}|null {
+  const years=AURALIS_REFERENCE_V1.filter(r=>r.family===family).map(r=>r.releaseYear);
+  return years.length?{min:Math.min(...years),max:Math.max(...years)}:null;
+}
+function describeV2(key:MetricKey,result:MetricResult,reference:MetricResult|null,family:ReferenceFamily,n:number,decision:AuthorityDecision,prior:number|null):string {
+  const era=referenceReleaseYears(family);
+  const measured=key==="spectralMatch"?"Seven-band distance "+result.value.toFixed(3)+
+    "; signed standardized relative power-share departures: "+result.bandZ!.map((z,i)=>bandLabels[i]+" "+(z>=0?"+":"")+z.toFixed(2)).join(", ")+". Relative shares are not absolute band powers.":
+    (key==="dynamicVariety"?"Gated loudness range "+result.value.toFixed(2)+" LU":"Sample peak minus integrated loudness "+result.value.toFixed(2)+" dB (PLR; not true peak or perceived punch)")+
+    ". Directional lower-tail engineering candidate; greater values are not automatically penalized.";
+  return "Auralis measured — "+family+" ("+n+" professional recordings"+(era?", release years "+era.min+"–"+era.max+"; not mastering dates":"")+"): "+measured+
+    " Historical reference-conformance tier "+(reference?.score??"unavailable")+"; v2 measured candidate "+result.score+
+    "; evidence-reviewed listening "+(prior??"unavailable")+"; final "+(decision.final??"unavailable")+
+    "; authority "+decision.authority+"; "+decision.reason.replaceAll("_"," ")+". "+
+    (decision.conflict?"Measurement and supported listening assessment disagree. ":"")+
+    (decision.status==="LIMITED_EVIDENCE"?"Measured departure; audible weakness not confirmed by listening. ":"")+
+    "Engineering policy thresholds are not perceptual quality boundaries.";
+}
 const at=(c:any,path:string)=>path.split(".").reduce((v,k)=>v?.[k],c);
 /** Finalize once, only on a fresh normal response selected by the server's default-OFF policy.
  * The server hashes the upload and validates the numeric packet; it cannot independently
  * attest browser PCM. The actual browser Worker packet and lineage must match before
  * a proposal becomes a score. This is not server-side independent DSP or anti-tampering. */
 export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|null,localPacket:unknown,lineage:unknown):boolean {
-  if(c?.calibrationAudit?.version!==MEASURED_SCORING_VERSION||c.measuredScores)return false;
+  const version=c?.calibrationAudit?.version;
+  if((version!==MEASURED_SCORING_VERSION&&version!==MEASURED_SCORING_V2)||c.measuredScores)return false;
+  const v2=version===MEASURED_SCORING_V2;
   const server=c.measuredScoringCandidate as MeasuredCandidate|undefined;
   delete c.measuredScoringCandidate;
   const m=validateAuralisNarrativeMeasurements(c.auralisNarrativeMeasurements);
@@ -268,8 +363,8 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
   // N2: retain the existing MP3 lineage contract. Any future verified MP3
   // source format must be reviewed explicitly; do not silently loosen identity.
   // Server-observed frame rate is informational; it is not a PCM identity gate.
-  const candidate=bound?buildMeasuredCandidate(c.vibe,m,file!.size,true,server?.mp3FrameHeaderSampleRateHz):null;
-  const accepted=!!(candidate&&server?.version===MEASURED_SCORING_VERSION&&server.referenceVersion===AURALIS_REFERENCE_VERSION&&
+  const candidate=bound?buildMeasuredCandidate(c.vibe,m,file!.size,true,server?.mp3FrameHeaderSampleRateHz,version):null;
+  const accepted=!!(candidate&&server?.version===version&&server.referenceVersion===AURALIS_REFERENCE_VERSION&&
     JSON.stringify(candidate)===JSON.stringify(server));
   const reason=accepted?candidate!.reason:server?.referenceVersion!==AURALIS_REFERENCE_VERSION?"REFERENCE_VERSION_OR_SERVER_POLICY_UNAVAILABLE":
     bound?"SERVER_BROWSER_OR_GENRE_MISMATCH":server?.formatEligible?"VERIFIED_LOCAL_PACKET_UNAVAILABLE":"UNSUPPORTED_OR_UNBOUND_MP3";
@@ -288,6 +383,33 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
     const listeningAvailable=available&&prior!==null&&canonical.has(prior)&&
       ["SUPPORTED","LIMITED_EVIDENCE"].includes(row.assessmentStatus)&&
       node.calibrationAssessmentStatus===row.assessmentStatus;
+    if(v2){
+      const referenceResult=accepted?candidate!.referenceResults?.[key]??null:null;
+      const decision:AuthorityDecision=!applicable?{authority:"NOT_APPLICABLE",final:null,reason:"NOT_APPLICABLE",status:"NOT_APPLICABLE",audibleWeaknessCorroborated:false,conflict:false}:
+        !available?{authority:"UNAVAILABLE",final:null,reason:"ASSESSMENT_UNAVAILABLE",status:"UNAVAILABLE",audibleWeaknessCorroborated:false,conflict:false}:
+        reconcileMeasuredAuthority(key,result?.score??null,listeningAvailable?prior:null,listeningAvailable?row.assessmentStatus:null,node.acceptedWeaknesses);
+      if(decision.authority==="LISTENING_ONLY")decision.reason=reason==="REFERENCE_COMPARISON"?"METRIC_OR_CORRIDOR_UNAVAILABLE":reason;
+      const measuredCommentary=result&&family?describeV2(key,result,referenceResult,family,n,decision,listeningAvailable?prior:null):null;
+      const originalCommentary=typeof node?.commentary==="string"?node.commentary:"";
+      audit[key]={path,authority:decision.authority,reason:decision.reason,rawMeasuredTier:result?.score??null,finalContribution:decision.final,
+        result,referenceResult,geminiTier:typeof row?.originalTier==="string"?row.originalTier:null,geminiMappedScore:mapped,
+        geminiEvidenceScore:prior,geminiEvidenceStatus:typeof row?.assessmentStatus==="string"?row.assessmentStatus:null,
+        geminiCommentary:originalCommentary,measuredCommentary,
+        actualContributionChange:listeningAvailable&&decision.final!==null?decision.final-prior!:null,
+        measurementConfidence:result?"VALIDATED":"UNAVAILABLE",audibleWeaknessCorroborated:decision.audibleWeaknessCorroborated,
+        decisionAssessmentStatus:decision.status,measurementAloneFloor:key==="spectralMatch"?85:79,conflict:decision.conflict};
+      if(!available)continue;
+      node.measurementAuthority=decision.authority;
+      node.measuredReferenceFamily=result?family:null;
+      node.score=decision.final;
+      node.calibrationAssessmentStatus=decision.status;row.assessmentStatus=decision.status;
+      node.commentary=measuredCommentary?measuredCommentary+" Evidence-reviewed listening: "+originalCommentary:
+        decision.authority==="LISTENING_ONLY"?"Listening estimate ("+decision.reason+"); evidence-reviewed contribution "+decision.final+". "+originalCommentary:
+          "Listening assessment unavailable; no numeric fallback contribution.";
+      row.contribution=decision.final;
+      row.stages.push({stage:"MEASURED_V2_AUTHORITY_FINAL",score:decision.final,applicable:true,reason:decision.reason});
+      continue;
+    }
     const authority=!applicable?"NOT_APPLICABLE":!available?"UNAVAILABLE":result?"MEASURED":listeningAvailable?"LISTENING_ESTIMATE":"UNAVAILABLE";
     const final=authority==="MEASURED"?result!.score:authority==="LISTENING_ESTIMATE"?prior:null;
     const measuredCommentary=authority==="MEASURED"?describe(key,result!,family!,n):null;
@@ -313,7 +435,8 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
     row.contribution=final;
     row.stages.push({stage:"MEASURED_AUTHORITY_FINAL",score:final,applicable:true,reason:why});
   }
-  c.measuredScores={version:MEASURED_SCORING_VERSION,referenceVersion:AURALIS_REFERENCE_VERSION,
+  c.measuredScores={version,referenceVersion:AURALIS_REFERENCE_VERSION,
+    ...(v2?{referenceReleaseYears:referenceReleaseYears(family)}:{}),
     family,referenceCount:n,distanceFoldCount:accepted?candidate!.distanceFoldCount:0,reason,
     estimatedEncodedBitrateBps:accepted?candidate!.estimatedEncodedBitrateBps:null,
     encodingDisclosure:buildEncodingDisclosure(accepted?candidate:null,accepted?m?.sampleRate:null),
