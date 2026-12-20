@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { getGenreLoudnessBucket, getEchoNestTier, computeEchoNestScorecard, computeCategoryScores } from "./CritiqueDisplay";
 import { CritiqueData, TrackInfo } from "../types";
+import { describeTechnicalReferenceSelection } from "../lib/measuredScoring";
 import { selectAuralisHybridInputs } from "../lib/mudPreventionDiagnostic";
 
 interface CritiqueSummaryProps {
@@ -39,32 +40,12 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
   const subgenreVal = critique.vibe?.subgenre || "Power Pop";
 
   // Dynamic values for Section 1 (Skip & Playout) - real formula matching CritiqueDisplay.tsx exactly
-  const overallProductionVal = critique?.scores?.overallProduction ?? 75;
-  const commercialReadinessVal = critique?.scores?.commercialReadiness ?? 75;
-
-  const sel = selectAuralisHybridInputs(critique.auralisNarrativeMeasurements, critique.liveMetrics);
-  let liveSkipModifier = 0;
-  {
-    const calculatedLufs = sel.integratedLufs.value;
-    const calculatedStereoCorrelation = critique.liveMetrics?.calculatedStereoCorrelation;
-    if (calculatedLufs !== undefined && calculatedLufs < -12.5) {
-      liveSkipModifier += Math.round(Math.abs(calculatedLufs + 12.5) * 1.8);
-    }
-    if (calculatedStereoCorrelation !== undefined) {
-      // High-correlation penalty removed and BPM check disabled - see CritiqueDisplay.tsx
-      // for full explanation (no evidence found tying either to real skip risk).
-      if (calculatedStereoCorrelation < -0.15) {
-        liveSkipModifier += 14;
-      }
-    }
-  }
-
-  const baseSkipProb = Math.min(85, Math.max(0, 91 - Math.round((commercialReadinessVal * 0.70) + (overallProductionVal * 0.20)) + liveSkipModifier));
-  const skipRate = baseSkipProb;
-  const skipRateText = skipRate <= 20 ? "EXCELLENT" : skipRate <= 32 ? "OPTIMAL" : "CRITICAL";
-
-  const completionRate = Math.min(100, Math.max(15, 100 - baseSkipProb));
-  const completionRateText = completionRate >= 75 ? "OPTIMIZED" : completionRate >= 60 ? "STANDARD" : "LOW";
+  const categoryScores=computeCategoryScores(critique);
+  const sel=selectAuralisHybridInputs(critique.auralisNarrativeMeasurements,critique.liveMetrics);
+  const skipRate=categoryScores.estimatedSkipRate;
+  const skipRateText=skipRate===null?"UNAVAILABLE":skipRate<=20?"EXCELLENT":skipRate<=32?"OPTIMAL":"CRITICAL";
+  const completionRate=categoryScores.estimatedCompletionRate;
+  const completionRateText=completionRate===null?"UNAVAILABLE":completionRate>=75?"OPTIMIZED":completionRate>=60?"STANDARD":"LOW";
 
   // Dynamic values for Section 2 (Loudness Assessment)
   const lufsRaw = sel.integratedLufs.value;
@@ -89,7 +70,6 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
   ];
 
   // Dynamic values for Right-Column ring scores
-  const categoryScores = computeCategoryScores(critique);
   const scoreStreamingReadiness = categoryScores.streamingReadiness;
   const scoreSonicSoundprint = categoryScores.sonicSoundprint;
   const scoreCompositionalDepth = categoryScores.compositionalDepth;
@@ -388,6 +368,8 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
             </div>
           </div>
           
+          {describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-2">{describeTechnicalReferenceSelection(critique)}</p>}
+
           {/* MODULE 1: 30s Skip & Playout Simulator */}
           <div className="flex gap-4 items-stretch group/mod">
             <div className="w-8 flex-shrink-0 flex items-start justify-center pt-2 select-none">
@@ -433,9 +415,9 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1 min-h-0">
                 <div className="bg-black/40 border border-white/5 rounded-xl px-3 py-1.5 flex flex-col justify-between h-full min-h-0">
-                  <span className="text-[8.5px] font-mono font-bold tracking-wider text-slate-500 uppercase leading-none truncate">PREDICTED SKIP RATE (SR)</span>
+                  <span className="text-[8.5px] font-mono font-bold tracking-wider text-slate-500 uppercase leading-none truncate">ESTIMATED SKIP PROXY (SR)</span>
                   <div className="flex items-baseline gap-1.5 border-b border-emerald-500/30 pb-0.5 my-0.5">
-                    <span className="text-base md:text-lg font-mono font-black text-white leading-none">{skipRate}%</span>
+                    <span className="text-base md:text-lg font-mono font-black text-white leading-none">{skipRate===null?"—":skipRate+"%"}</span>
                     <span className="text-[9px] font-mono font-black text-emerald-400 tracking-wider">
                       ▲ {skipRateText}
                     </span>
@@ -446,9 +428,9 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
                 </div>
 
                 <div className="bg-black/40 border border-white/5 rounded-xl px-3 py-1.5 flex flex-col justify-between h-full min-h-0">
-                  <span className="text-[8.5px] font-mono font-bold tracking-wider text-slate-500 uppercase leading-none truncate">PREDICTED COMPLETION (CR)</span>
+                  <span className="text-[8.5px] font-mono font-bold tracking-wider text-slate-500 uppercase leading-none truncate">ESTIMATED COMPLETION PROXY (CR)</span>
                   <div className="flex items-baseline gap-1.5 border-b border-cyan-500/30 pb-0.5 my-0.5">
-                    <span className="text-base md:text-lg font-mono font-black text-white leading-none">{completionRate}%</span>
+                    <span className="text-base md:text-lg font-mono font-black text-white leading-none">{completionRate===null?"—":completionRate+"%"}</span>
                     <span className="text-[9px] font-mono font-black text-cyan-400 tracking-wider">
                       ▲ {completionRateText}
                     </span>

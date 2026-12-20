@@ -2,6 +2,7 @@
  * Read-only diagnostic rows for source-presence investigations.
  * Never modifies critique data, scores, or applicability.
  */
+import { usesEvidenceCalibration, isMeasuredScoringPolicy, getCalibrationReportScore } from "./scoringCalibration.ts";
 import { selectAuralisHybridInputs } from "./mudPreventionDiagnostic.ts";
 
 export interface SourceDiagnosticRow {
@@ -380,6 +381,26 @@ export function classifyA2VocalLayerAssertionSupport(evidence: ReturnType<typeof
  * This cannot reconstruct the originally selected branch for historical
  * reports with missing inputs: mark those inputs NOT_CAPTURED.
  */
+/** Single version-aware arithmetic trace for the summary, detail screen and export.
+ * This is a heuristic, not measured listener behaviour. Historical score policies
+ * retain their formulas; measured policy does not apply the old LUFS skip penalty. */
+export function computeStreamingReadinessTrace(c:any,scorecard:ReadonlyArray<{matchPercent:number}>,ceiling:number|null) {
+ const revised=usesEvidenceCalibration(c);
+ const production=revised?getCalibrationReportScore(c,"scores.overallProduction"):c?.scores?.overallProduction??75;
+ const engagement=revised?getCalibrationReportScore(c,"scores.commercialReadiness"):c?.scores?.commercialReadiness??75;
+ const lufs=selectAuralisHybridInputs(c?.auralisNarrativeMeasurements,c?.liveMetrics).integratedLufs.value;
+ let modifier=0;
+ if(!isMeasuredScoringPolicy(c)&&lufs!==undefined&&lufs< -12.5)modifier+=Math.round(Math.abs(lufs+12.5)*1.8);
+ const correlation=c?.liveMetrics?.calculatedStereoCorrelation;
+ if(correlation!==undefined&&correlation< -0.15)modifier+=14;
+ const skip=production===null||engagement===null?null:Math.min(85,Math.max(0,91-Math.round(engagement*.70+production*.20)+modifier));
+ const completion=skip===null?null:Math.min(100,Math.max(15,100-skip));
+ const matchAverage=scorecard.length?scorecard.reduce((sum,x)=>sum+(x.matchPercent??0),0)/scorecard.length:75;
+ const weighted=completion===null||engagement===null?null:completion*.40+matchAverage*.30+engagement*.30;
+ const preCap=weighted===null?null:Math.round(weighted);
+ const final=preCap===null?null:ceiling===null?preCap:Math.min(preCap,ceiling);
+ return {production,engagement,modifier,skip,completion,matchAverage,weighted,preCap,final};
+}
 export function getStreamingReadinessLineageRows(
   critique: any,
   profile: any,
@@ -441,7 +462,7 @@ export function getStreamingReadinessLineageRows(
     acousticSource === "FALLBACK_INSTRUMENTAL_MOD15" ? acousticOffset : null,
     "instrumentalScore=" + n(critique?.performance?.instrumentalScore) + "; effective=" + instrumental);
   const selectedLufs = selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements, live).integratedLufs;
-  const energySource = selectedLufs.value !== undefined &&
+  const energySource = !isMeasuredScoringPolicy(critique) && selectedLufs.value !== undefined &&
     live?.calculatedHighEnergy !== undefined && !!live
     ? "DSP_LUFS_HIGH_ENERGY" : "FALLBACK_PRODUCTION_MOD15";
   push("Energy", energySource,
@@ -547,38 +568,27 @@ export function getStreamingReadinessLineageRows(
       typeof actual?.matchPercent === "number" ? Math.round(actual.matchPercent * 0.30 / 7 * 1e6) / 1e6 : "NOT_CAPTURED");
   }
 
-  // Replicate for PROVENANCE ONLY, never supply these values to computeCategoryScores.
-  const commercial = scores?.commercialReadiness ?? 75;
-  let skipModifier = 0;
-  if (selectedLufs.value !== undefined && selectedLufs.value < -12.5)
-    skipModifier += Math.round(Math.abs(selectedLufs.value + 12.5) * 1.8);
-  if (live?.calculatedStereoCorrelation !== undefined && live.calculatedStereoCorrelation < -0.15)
-    skipModifier += 14;
-  const skip = Math.min(85, Math.max(0, 91 - Math.round(commercial * 0.70 + production * 0.20) + skipModifier));
-  const completion = Math.min(100, Math.max(15, 100 - skip));
-  const validMatches = actualScorecard.map(x => x.matchPercent ?? 0);
-  const matchAverage = validMatches.length ? validMatches.reduce((sum, x) => sum + x, 0) / validMatches.length : 75;
-  const preCap = Math.round(completion * 0.40 + matchAverage * 0.30 + commercial * 0.30);
-  const postCap = verifiedFinishCeiling === null ? preCap : Math.min(preCap, verifiedFinishCeiling);
+  const trace=computeStreamingReadinessTrace(critique,actualScorecard,verifiedFinishCeiling);
+  const {engagement:commercial,production:traceProduction,modifier:skipModifier,skip,completion,matchAverage,preCap,final:postCap}=trace;
   const group = "Streaming Readiness Lineage";
   add(group, "Original input Engagement Power", n(scores?.commercialReadiness));
   add(group, "Original input Production Index", n(scores?.overallProduction));
-  add(group, "Effective input Engagement Power (default 75 if missing)", commercial);
-  add(group, "Effective input Production Index (default 75 if missing)", production);
+  add(group, usesEvidenceCalibration(critique)?"Effective input Engagement Power (evidence policy; unavailable if withheld)":"Effective input Engagement Power (default 75 if missing)", commercial);
+  add(group, usesEvidenceCalibration(critique)?"Effective input Production Index (evidence policy; unavailable if withheld)":"Effective input Production Index (default 75 if missing)", traceProduction);
   add(group, "Estimated skip modifier (LUFS / negative stereo correlation)", skipModifier);
   add(group, "Estimated skip probability", skip);
   add(group, "Estimated completion rate", completion);
-  add(group, "Completion weighted contribution (40%; points)", Math.round(completion * .40 * 1e6)/1e6);
+  add(group, "Completion weighted contribution (40%; points)", completion===null?null:Math.round(completion * .40 * 1e6)/1e6);
   add(group, "Seven-dimension profile match unrounded", matchAverage);
   add(group, "Profile match weighted contribution (30%; points)", Math.round(matchAverage * .30 * 1e6)/1e6);
-  add(group, "Engagement weighted contribution (30%; points)", Math.round(commercial * .30 * 1e6)/1e6);
-  add(group, "Weighted total BEFORE ROUNDING", Math.round((completion * .40 + matchAverage * .30 + commercial * .30)*1e6)/1e6);
+  add(group, "Engagement weighted contribution (30%; points)", commercial===null?null:Math.round(commercial * .30 * 1e6)/1e6);
+  add(group, "Weighted total BEFORE ROUNDING", trace.weighted===null?null:Math.round(trace.weighted*1e6)/1e6);
   add(group, "Rounded Streaming Readiness BEFORE verified-finish cap", preCap);
   add(group, "Verified-finish ceiling applied", verifiedFinishCeiling === null ? "NONE" : verifiedFinishCeiling);
   add(group, "Replayed Streaming Readiness AFTER cap", postCap);
   add(group, "Actual unchanged exported Streaming Readiness", actualSummary?.streamingReadiness);
   add(group, "Diagnostic arithmetic parity",
-    actualSummary && postCap === actualSummary.streamingReadiness ? "MATCH"
+    actualSummary && postCap!==null && postCap === actualSummary.streamingReadiness ? "MATCH"
       : "REVIEW_REPLAY_MISMATCH_OR_MISSING_VALUE");
   add(group, "Interpretation",
     "Genre compatibility is an estimated profile match, NOT a verified streaming-platform measurement; audio-feature paths can reuse other YSS scores and contain modulo discontinuities.");

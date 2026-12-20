@@ -5,9 +5,9 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
-import { describeEncodingDisclosure } from "../lib/measuredScoring";
+import { describeEncodingDisclosure, describeTechnicalReferenceSelection } from "../lib/measuredScoring";
 import { isMeasuredScoringPolicy, getMeasuredCompositeShares, getMeasuredParentChanges, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning } from "../lib/scoringCalibration";
-import { getSourceVerificationRows, getStreamingReadinessLineageRows } from "../lib/sourceVerificationDiagnostics";
+import { getSourceVerificationRows, getStreamingReadinessLineageRows, computeStreamingReadinessTrace } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
 import { appendA2ProvenanceToSourceDiagnostics } from "../lib/a2ScoringProvenance";
@@ -673,59 +673,10 @@ export function computeCategoryScores(critique: any) {
   const overallProductionVal = reportScore("scores.overallProduction",critique?.scores?.overallProduction ?? 75);
   const commercialReadinessVal = reportScore("scores.commercialReadiness",critique?.scores?.commercialReadiness ?? 75);
 
-  let liveSkipModifier = 0;
-  {
-    const calculatedStereoCorrelation = critique?.liveMetrics?.calculatedStereoCorrelation;
-    const calculatedLufs=selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements,critique?.liveMetrics).integratedLufs.value;
-    if (!isMeasuredScoringPolicy(critique) && calculatedLufs !== undefined && calculatedLufs < -12.5) {
-      liveSkipModifier += Math.round(Math.abs(calculatedLufs + 12.5) * 1.8);
-    }
-    if (calculatedStereoCorrelation !== undefined) {
-      // High-correlation penalty removed after checking real research: no source found
-      // ties stereo correlation to streaming skip behavior specifically - only to mono
-      // playback compatibility, a real but different concern already correctly measured
-      // by Stereo Width in Mix Balance Quality. The old 0.82 threshold was also penalizing
-      // values within the documented normal commercial range (0.3-0.9 per mixing
-      // references). The negative-correlation check below is left as-is - genuine phase
-      // cancellation is a firmer, more clearly real technical defect.
-      if (calculatedStereoCorrelation < -0.15) {
-        liveSkipModifier += 14;
-      }
-    }
-    // Widened from 75-155 after checking real research: an official, peer-reviewed
-    // Spotify Research study (Montecchio/Roy/Pachet, PLOS ONE 2020) found skip timing
-    // correlates with musical STRUCTURE (section transitions), not raw tempo - no
-    // evidence found that BPM itself predicts skip risk independent of genre/structure.
-    // 75-155 was excluding a large amount of legitimate commercial music (fast dance-pop,
-    // punk, drum & bass). Widened to only flag genuinely unusual outliers.
-    // TEMPORARILY DISABLED - BPM detection reliability issues confirmed via real-audio
-    // testing (octave/doubling errors on multiple real songs - see project notes). Rather
-    // than let a potentially wrong BPM silently influence Completion Rate while the BPM
-    // display itself is hidden, this check is disabled until detection is more reliable.
-    // Re-enable by uncommenting below once resolved:
-    // if (calculatedBpm !== undefined && (calculatedBpm < 60 || calculatedBpm > 190)) {
-    //   liveSkipModifier += 5;
-    // }
-  }
-  // Floor lowered from 10 to 0, flat -5 discount removed, and ceiling raised from 96 to
-  // 100 - previously these three constraints stacked to create a hard, invisible ceiling
-  // of 85 that no song could ever exceed regardless of how strong its real inputs were.
-  const baseSkipProb = overallProductionVal===null||commercialReadinessVal===null?null:Math.min(85, Math.max(0, 91 - Math.round((commercialReadinessVal * 0.70) + (overallProductionVal * 0.20)) + liveSkipModifier));
-  const completionRate = baseSkipProb===null?null:Math.min(100, Math.max(15, 100 - baseSkipProb));
-
-  const echoNestData = computeEchoNestScorecard(critique);
-  const echoNestAvgMatch = echoNestData.length > 0
-    ? echoNestData.reduce((sum: number, item: any) => sum + (item.matchPercent ?? 0), 0) / echoNestData.length
-    : 75;
-
-  const scoreStreamingReadiness = completionRate===null||commercialReadinessVal===null?null:capReadinessForVerifiedFinish(
-    Math.round(
-      (completionRate * 0.40) +
-      (echoNestAvgMatch * 0.30) +
-      (commercialReadinessVal * 0.30)
-    ),
-    critique
-  );
+  const echoNestData=computeEchoNestScorecard(critique);
+  const streamingTrace=computeStreamingReadinessTrace(critique,echoNestData,getVerifiedProductionFinishCeiling(critique));
+  const echoNestAvgMatch=streamingTrace.matchAverage;
+  const scoreStreamingReadiness=streamingTrace.final;
 
   const lufsRaw = selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements,critique?.liveMetrics).integratedLufs.value;
   const lraRaw = selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements,critique?.liveMetrics).loudnessRangeLu.value;
@@ -767,6 +718,8 @@ export function computeCategoryScores(critique: any) {
 
   return {
     streamingReadiness: scoreStreamingReadiness,
+    estimatedSkipRate:streamingTrace.skip,
+    estimatedCompletionRate:streamingTrace.completion,
     sonicSoundprint: scoreSonicSoundprint,
     compositionalDepth: scoreCompositionalDepth,
     echoNestAvgMatch: Math.round(echoNestAvgMatch),
@@ -938,36 +891,11 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const overallProductionVal = usesEvidenceCalibration(critique)?getCalibrationReportScore(critique,"scores.overallProduction"):critique?.scores?.overallProduction ?? 75;
   const commercialReadinessVal = usesEvidenceCalibration(critique)?getCalibrationReportScore(critique,"scores.commercialReadiness"):critique?.scores?.commercialReadiness ?? 75;
   
-  const baseSkipProb = (() => {
-    if(overallProductionVal===null||commercialReadinessVal===null)return null;
-    let liveSkipModifier = 0;
-    {
-      const calculatedStereoCorrelation = critique?.liveMetrics?.calculatedStereoCorrelation;
-      const calculatedLufs=selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements,critique?.liveMetrics).integratedLufs.value;
-      if (!isMeasuredScoringPolicy(critique) && calculatedLufs !== undefined && calculatedLufs < -12.5) {
-        liveSkipModifier += Math.round(Math.abs(calculatedLufs + 12.5) * 1.8);
-      }
-      if (calculatedStereoCorrelation !== undefined) {
-        // Same fix as the primary occurrence above - see full explanation there.
-        if (calculatedStereoCorrelation < -0.15) {
-          liveSkipModifier += 14;
-        }
-      }
-      // TEMPORARILY DISABLED - see the primary occurrence above for full explanation.
-      // if (calculatedBpm !== undefined && (calculatedBpm < 60 || calculatedBpm > 190)) {
-      //   liveSkipModifier += 5;
-      // }
-    }
-    // Floor lowered from 10 to 0 - see the primary occurrence above for full explanation.
-    return Math.min(85, Math.max(0, 91 - Math.round((commercialReadinessVal * 0.70) + (overallProductionVal * 0.20)) + liveSkipModifier));
-  })();
-
-  const completionRateScore = baseSkipProb===null?null:Math.min(100, Math.max(15, 100 - baseSkipProb));
-
   const realCategoryScores = computeCategoryScores(critique);
-
-  const predictedSkipRate = baseSkipProb;
-  const predictedCompletionRate = completionRateScore;
+  const baseSkipProb=realCategoryScores.estimatedSkipRate;
+  const completionRateScore=realCategoryScores.estimatedCompletionRate;
+  const predictedSkipRate=baseSkipProb;
+  const predictedCompletionRate=completionRateScore;
 
   const flowScoreVal = critique?.arrangement?.flowScore ?? 75;
   const vocalScoreVal = critique?.performance?.vocalScore ?? 75;
@@ -1533,11 +1461,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const [expandedCategory, setExpandedCategory] = useState<"streaming" | "sonic" | "compositional" | "compositionaldepth" | null>(null);
 
   // Dynamic Category Scores for Sidebar and Mobile Tabs
-  const streamingScore = usesEvidenceCalibration(critique)?weightedAvailableReportScore([[getCalibrationReportScore(critique,"scores.commercialReadiness"),50],[getCalibrationReportScore(critique,"scores.overallProduction"),30],[getCalibrationReportScore(critique,"mixQuality.score"),20]]):Math.round(
-    (critique?.scores?.commercialReadiness ?? 75) * 0.5 +
-    (critique?.scores?.overallProduction ?? 75) * 0.3 +
-    (critique?.mixQuality?.score ?? 75) * 0.2
-  );
+  const streamingScore = realCategoryScores.streamingReadiness;
   const sonicScore = usesEvidenceCalibration(critique)?weightedAvailableReportScore([[getCalibrationReportScore(critique,"scores.overallProduction"),60],[getCalibrationReportScore(critique,"mixQuality.score"),40]]):Math.round(
     (critique?.scores?.overallProduction ?? 75) * 0.6 +
     (critique?.mixQuality?.score ?? 75) * 0.4
@@ -1891,8 +1815,22 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     if(isListeningCalibrationV1(critique))wsCalibration.addRow({path:"Calibration policy",changes:"listening-calibration-v1; provisional estimates contribute their original numeric value, without automatic upward inflation."});
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
+    if(critique.calibrationAudit?.technicalAuthorityVersion==="auralis-technical-authority-v1"){
+      const audit=critique.calibrationAudit;
+      wsCalibration.addRow({path:"Main listening findings validation",changes:audit.mainFindingsStatus??"NOT_CAPTURED",assessmentStatus:audit.mainFindingsInvalidReason??""});
+      for(const row of Object.values(audit.metrics))if(row.mainConcernReviews?.length)
+        wsCalibration.addRow({path:"Main listening concern review: "+row.path,changes:JSON.stringify(row.mainConcernReviews)}).alignment={wrapText:true,vertical:"top"};
+    }
     if(isMeasuredScoringPolicy(critique)&&critique.measuredScores){
       const m=critique.measuredScores;
+      if(critique.technicalAuthorityFindings){
+        wsCalibration.addRow({path:"Auralis technical authority policy",changes:critique.technicalAuthorityFindings.version});
+        wsCalibration.addRow({path:"Technical reference selection",changes:JSON.stringify(critique.technicalReferenceSelection??null)});
+        for(const [key,value] of Object.entries(critique.technicalAuthorityFindings))
+          wsCalibration.addRow({path:"Technical finding: "+key,changes:typeof value==="string"?value:JSON.stringify(value)}).alignment={wrapText:true,vertical:"top"};
+        wsCalibration.addRow({path:"Original main listening concerns",changes:JSON.stringify(critique.calibrationAudit?.mainFindings??{})});
+        wsCalibration.addRow({path:"Provisional parent estimates",changes:JSON.stringify(critique.calibrationAudit?.parentResults??{})});
+      }
       wsCalibration.addRow({path:"Measured scoring policy",changes:JSON.stringify({version:m.version,referenceVersion:m.referenceVersion,family:m.family,referenceCount:m.referenceCount,distanceFoldCount:m.distanceFoldCount,guardIqr:m.guardIqr,identity:m.identity,reason:m.reason,estimatedEncodedBitrateBps:m.estimatedEncodedBitrateBps,methods:m.measurementMethods,referenceReleaseYears:m.referenceReleaseYears})});
       for(const x of Object.values(m.metrics))wsCalibration.addRow({path:"Measured authority: "+x.path,assessmentStatus:x.authority,originalTier:x.geminiTier,finalScore:x.finalContribution??"Unavailable",changes:JSON.stringify(x)}).alignment={wrapText:true,vertical:"top"};
       if(m.version==="measured-scoring-v2"){
@@ -3501,10 +3439,9 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
           <div className="flex flex-col gap-4">
             <SonicLensMixBalanceReport profile={critique.auralisMasterEqProfile}/>
             <div className="bg-[#13161C]/50 p-4 rounded-xl border border-white/5">
-              <h5 className="text-xs font-semibold text-slate-300">Existing A&amp;R Mix Balance feedback</h5>
+              <h5 className="text-xs font-semibold text-slate-300">{critique.technicalAuthorityFindings?"Auralis engineering findings":"Existing A&R Mix Balance feedback"}</h5>
               <p className="text-[11px] text-slate-500 mt-1">
-                Commentary from the existing analysis, not derived from SonicLens frequency measurements.
-                The existing {score}/100 metric and underlying score calculation are unchanged.
+                {critique.technicalAuthorityFindings?"Measured engineering facts are separate from perceptual judgments. Local and alternate-reference comparisons do not change scores.":<>Commentary from the existing analysis, not derived from SonicLens frequency measurements. The existing {score}/100 metric and underlying score calculation are unchanged.</>}
               </p>
               {critique.mixQuality?.frequencyBalance&&(
                 <div className="text-xs text-slate-300 mt-2 flex flex-col gap-1">
@@ -3513,6 +3450,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                   {critique.mixQuality.frequencyBalance.highEnd&&<p>High end: {critique.mixQuality.frequencyBalance.highEnd}</p>}
                 </div>
               )}
+              {critique.technicalAuthorityFindings&&<p className="text-xs text-slate-300 mt-2">{critique.technicalAuthorityFindings.stereo}</p>}
               {critique.mixQuality?.dominanceIssues&&(
                 <p className="text-xs text-slate-300 mt-2">{critique.mixQuality.dominanceIssues}</p>
               )}
@@ -6115,6 +6053,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
 
         {/* Combined Interactive Category Selectors & Main Scoreboard Grid */}
       <div className="flex flex-col gap-4 mt-4 mb-[-9px]" id="kpi-category-selectors">
+        {describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-1">{describeTechnicalReferenceSelection(critique)}</p>}
 
         {/* MOBILE HORIZONTAL TABS */}
         <div className="md:hidden flex flex-row gap-2 overflow-x-auto pb-2 mb-2 w-full no-scrollbar" id="critique-mobile-tabs">

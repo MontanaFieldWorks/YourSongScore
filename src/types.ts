@@ -191,6 +191,8 @@ export interface CritiqueData {
   auralisNarrativeMeasurements?: import("./lib/mudPreventionDiagnostic").AuralisNarrativeMeasurements;
   measuredScoringCandidate?: import("./lib/measuredScoring").MeasuredCandidate;
   measuredScores?: import("./lib/measuredScoring").MeasuredScoringReport;
+  technicalReferenceSelection?: import("./lib/measuredScoring").TechnicalReferenceSelection;
+  technicalAuthorityFindings?: import("./lib/measuredScoring").TechnicalAuthorityFindings;
   auralisHybridInputVersion?: "hybrid-v1";
   userValence?: number;
   userEnergy?: number;

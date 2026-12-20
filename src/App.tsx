@@ -3,7 +3,7 @@ import jsmediatags from "jsmediatags";
 import { parseWavFile } from "./lib/wavParser";
 import { CritiqueResponse, SampleSong, SAMPLE_SONGS, StoredTrack, CritiqueData, UserProfile, InternalBatchResult } from "./types";
 import type { SonicLensSavedMasterEqProfile } from "./types";
-import { decodeAudioFile, decodeAudioUrl, analyzeAudioBuffer, detectMusicalKey, measureSonicLensSavedMasterEq, isValidSonicLensSavedMasterEq } from "./lib/liveAudioAnalyzer";
+import { decodeAudioFile, decodeAudioUrl, analyzeAudioBuffer, detectMusicalKey, measureSonicLensSavedMasterEq, isValidSonicLensSavedMasterEq, describeLocalSpectralProminence } from "./lib/liveAudioAnalyzer";
 import type { AuralisEncodedSourceIdentity } from "./lib/liveAudioAnalyzer";
 import { prepareAuralisNarrativePacket, prepareAuralisSourceLineage, buildAuralisBetaScoringAudit, selectAuralisHybridInputs, deriveGainInvariantMixCap, validateAuralisNarrativeMeasurements } from "./lib/mudPreventionDiagnostic";
 
@@ -14,8 +14,8 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 // Recording-specific scoring authorization has been retired from production.
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
-import { finalizeMeasuredScoring } from "./lib/measuredScoring";
-import { isMeasuredScoringPolicy, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
+import { finalizeMeasuredScoring, buildTechnicalAuthorityFindings, applyTechnicalAuthorityNarratives } from "./lib/measuredScoring";
+import { isMeasuredScoringPolicy, usesTechnicalAuthority, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -473,14 +473,23 @@ export default function App() {
     return null;
   };
 
-  const completeMeasuredScoring=(critique:CritiqueData,file:File|null,packet:unknown,lineage:unknown)=>{
+  const completeMeasuredScoring=(critique:CritiqueData,file:File|null,packet:unknown,lineage:unknown,profile?:SonicLensSavedMasterEqProfile|null)=>{
     if(finalizeMeasuredScoring(critique,file,packet,lineage)){
+      if(usesTechnicalAuthority(critique)){
+        const geometry=validateAuralisNarrativeMeasurements(critique.auralisNarrativeMeasurements);
+        const findings=buildTechnicalAuthorityFindings(critique,geometry&&profile?describeLocalSpectralProminence(profile,geometry):null);
+        if(findings){applyTechnicalAuthorityNarratives(critique,findings);critique.technicalAuthorityFindings=findings;}
+      }
       summarizeCalibrationParents(critique);
       captureCalibrationStage(critique,"MEASURED_FINAL","Final measured/listening authority and existing weighted parents");
     }
   };
 
   const applyGenreOverride = (critique: CritiqueData): CritiqueData => {
+    if(usesTechnicalAuthority(critique)){
+      const pair=critique.technicalReferenceSelection?.selected;
+      return pair?{...critique,vibe:{...critique.vibe,...pair}}:critique;
+    }
     if (genreMode === "manual" && selectedMainGenre) {
       return {
         ...critique,
@@ -1369,6 +1378,10 @@ export default function App() {
     formData.append("titleSource",titleSource);
     if (extractedArtist) formData.append("metaArtist", extractedArtist);
     if (extractedGenre) formData.append("metaGenre", extractedGenre);
+    if(!a2PilotEnabled&&genreMode==="manual"&&selectedMainGenre&&selectedSubGenre){
+      formData.append("technicalReferenceGenre",selectedMainGenre);
+      formData.append("technicalReferenceSubgenre",selectedSubGenre);
+    }
 
     // Compute the validated key BEFORE server analysis so Music Theory uses the same
     // tonal center the final report will display. Reuse these metrics after the server
@@ -1533,7 +1546,7 @@ export default function App() {
         captureA2BrowserUnavailable(overriddenCritique);
       }
 
-      if(!a2PilotEnabled)completeMeasuredScoring(overriddenCritique,selectedFile,narrativeEvidence?.narrativePacket,auralisEvidence?.sourceLineage);
+      if(!a2PilotEnabled)completeMeasuredScoring(overriddenCritique,selectedFile,narrativeEvidence?.narrativePacket,auralisEvidence?.sourceLineage,savedMasterEq);
       // Stage 3E: freeze observations only AFTER the existing browser score
       // corrections and A2 snapshots. Never change a score, cap or model tier.
       (overriddenCritique as any).auralisBetaScoringAudit =

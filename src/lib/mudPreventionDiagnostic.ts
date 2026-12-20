@@ -150,12 +150,45 @@ export function evaluateAuralisSpectralShadowCandidate(
 export const AURALIS_ENGINEERING_ADAPTER_VERSION = "auralis-stage3d1-evidence-v1";
 export const AURALIS_ENGINEERING_SCORE_POLICY = "DISABLED_PENDING_STAGE_3D_2";
 
+// Compact descriptive low-band stereo counts from the already validated Worker frame
+// evidence. Count coupled observations once; no independent corroboration or score.
+export type AuralisStereoObservation={label:string;totalFrames:number;validFrames:number;negativeFrames:number;cancellationFrames:number;minMonoChangeDb:number|null;maxAbsAsymmetryDb:number|null};
+export function summarizeAuralisLowBandStereo(d:unknown):AuralisStereoObservation[]|null {
+ const x=d as any,p=x?.evidence?.sourceProvenance,bands=x?.evidence?.bands;
+ if(x?.status!=="AVAILABLE"||x.evidence?.schemaVersion!=="stage2c1-engineering-evidence-v1"||p?.channelCount!==2||p?.hopSize!==2048||
+    !Array.isArray(bands)||bands.length!==2)return null;
+ const out:AuralisStereoObservation[]=[];
+ for(let j=0;j<2;j++){
+  const b=bands[j],frames=b?.frameEvidence,edges=j===0?[20,60]:[60,250];
+  if(JSON.stringify(b?.bandHz)!==JSON.stringify(edges)||!Array.isArray(frames)||frames.length!==b.frameCount||frames.length<1||
+     frames.length!==Math.max(1,1+Math.floor((p.inputSampleCount-4096)/2048)))return null;
+  let valid=0,negative=0,cancelled=0,minMonoChangeDb:number|null=null,maxAbsAsymmetryDb:number|null=null;
+  for(let i=0;i<frames.length;i++){
+   const f=frames[i];
+   if(f?.frameIndex!==i||f.startSample!==i*2048)return null;
+   if(f.stereoStatus==="VALID"){
+    if(typeof f.correlation!=="number"||!Number.isFinite(f.correlation)||Math.abs(f.correlation)>1+1e-8||
+       typeof f.monoChangeDb!=="number"||!Number.isFinite(f.monoChangeDb)||f.monoChangeDb>1e-8)return null;
+    if(typeof f.asymmetryDb!=="number"||!Number.isFinite(f.asymmetryDb))return null;
+    minMonoChangeDb=Math.min(minMonoChangeDb??f.monoChangeDb,f.monoChangeDb);
+    maxAbsAsymmetryDb=Math.max(maxAbsAsymmetryDb??0,Math.abs(f.asymmetryDb));
+    valid++;if(f.correlation<0)negative++;
+   }else if(f.stereoStatus==="COMPLETE_CANCELLATION"){
+    if(f.monoChangeDb!==null)return null;
+    cancelled++;
+   }else if(!["SINGLE_CHANNEL","INSUFFICIENT_ENERGY"].includes(f.stereoStatus))return null;
+  }
+  if(valid!==b.stereoValidFrames||cancelled!==b.cancellationFrames)return null;
+  out.push({label:edges.join("–")+" Hz",totalFrames:frames.length,validFrames:valid,negativeFrames:negative,cancellationFrames:cancelled,minMonoChangeDb,maxAbsAsymmetryDb});
+ }
+ return out;
+}
 export function prepareAuralisEngineeringEvidence(diagnostic: unknown): {
   schemaVersion: string;
   scoringImpact: "NONE";
   scoringAdapter: {version: string; status: typeof AURALIS_ENGINEERING_SCORE_POLICY; adjustments: []};
   observations: string[];
-  metrics: {lowToUpperDb: number; stereoEvidenceStatus: "MEASURED_NOT_GRADED"; bandPowerSharePct: number[] | null; dynamics:AuralisDynamicsEvidence|null};
+  metrics: {lowToUpperDb: number; stereoEvidenceStatus: "MEASURED_NOT_GRADED"; bandPowerSharePct: number[] | null; dynamics:AuralisDynamicsEvidence|null;stereoObservations?:AuralisStereoObservation[]};
 } | null {
   const d = diagnostic as any;
   const p = d?.evidence?.sourceProvenance;
@@ -234,12 +267,13 @@ export function prepareAuralisEngineeringEvidence(diagnostic: unknown): {
     typeof samplePeakDbfs === "number" && Number.isFinite(samplePeakDbfs)
       ? `Measured integrated loudness ${integratedLufs.toFixed(1)} LUFS and sample peak ${samplePeakDbfs.toFixed(1)} dBFS. These readings are not a mastering-quality verdict. If the delivered loudness is an intentional production choice, it may not require correction.`
       : null;
+  const stereoObservations=summarizeAuralisLowBandStereo(d);
   return {
     schemaVersion: AURALIS_ENGINEERING_ADAPTER_VERSION,
     scoringImpact: "NONE",
     scoringAdapter: {version: AURALIS_ENGINEERING_ADAPTER_VERSION,
       status: AURALIS_ENGINEERING_SCORE_POLICY, adjustments: []},
-    metrics: {lowToUpperDb: Math.round(ratio*100)/100, stereoEvidenceStatus: "MEASURED_NOT_GRADED", bandPowerSharePct, dynamics},
+    metrics: {lowToUpperDb: Math.round(ratio*100)/100, stereoEvidenceStatus: "MEASURED_NOT_GRADED", bandPowerSharePct, dynamics, ...(stereoObservations?{stereoObservations}:{})},
     observations: [
       `Measured 60–250 Hz energy relative to 500–20,000 Hz: ${ratio.toFixed(2)} dB. This is descriptive spectral balance, not proof of masking, muddiness or a mix defect. If this is an intentional production choice, no correction may be necessary.`,
       "Auralis measured stereo engineering evidence, but this release does not infer a Stereo Width defect or change its score from those measurements. If the stereo presentation is intentional, review mono compatibility by listening before making changes.",
