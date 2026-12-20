@@ -508,11 +508,11 @@ test("post-A2 replay preserves four raw PROFESSIONAL_HIGH tiers, deterministic c
 });
 
 test("post-A2 Drake streaming-match counterfactual reproduces both final scores and isolates profile sensitivity", () => {
-  const display = readFileSync(new URL("../src/components/CritiqueDisplay.tsx", import.meta.url), "utf8")
+  const display = readFileSync(new URL("../src/lib/sourceVerificationDiagnostics.ts", import.meta.url), "utf8")
     .replace(/\s+/g, " ");
-  assert.ok(display.includes("(completionRate * 0.40) + (echoNestAvgMatch * 0.30) + (commercialReadinessVal * 0.30)"),
+  assert.ok(display.includes("completion*.40+matchAverage*.30+engagement*.30"),
     "replay must match current 40/30/30 production calculation");
-  assert.ok(display.includes("Math.round((commercialReadinessVal * 0.70) + (overallProductionVal * 0.20))"),
+  assert.ok(display.includes("Math.round(engagement*.70+production*.20)"),
     "replay must match current estimated skip-probability inputs");
   const cleanMatches = [100,100,100,100,100,100,100];
   const alteredMatches = [100,100,100,70,53,100,100];

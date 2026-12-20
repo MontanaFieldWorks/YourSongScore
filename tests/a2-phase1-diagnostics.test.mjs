@@ -6788,8 +6788,8 @@ test("Consolidated hybrid report and Studio avoid invented EQ diagnoses and expo
 
 test("All loudness summary, Echo Nest and peak displays select the same Auralis evidence",async()=>{
   const [summary,display,app,lineage,studio]=await Promise.all(["components/CritiqueSummary.tsx","components/CritiqueDisplay.tsx","App.tsx","lib/sourceVerificationDiagnostics.ts","components/EngineeringStudioPage.tsx"].map(path=>readFile(new URL("../src/"+path,import.meta.url),"utf8")));
-  assert.match(summary,/const sel = selectAuralisHybridInputs\(critique.auralisNarrativeMeasurements, critique.liveMetrics\)/);
-  assert.match(summary,/const calculatedLufs = sel.integratedLufs.value/);
+  assert.match(summary,/const sel\s*=\s*selectAuralisHybridInputs\(critique.auralisNarrativeMeasurements,\s*critique.liveMetrics\)/);
+  assert.match(lineage,/const lufs=selectAuralisHybridInputs\(c\?\.auralisNarrativeMeasurements,c\?\.liveMetrics\).integratedLufs.value/);
   assert.match(summary,/const lufsRaw = sel.integratedLufs.value/);
   assert.match(summary,/const lraRaw = sel.loudnessRangeLu.value/);
   assert.match(summary,/lraRaw === undefined \? "No data"/);

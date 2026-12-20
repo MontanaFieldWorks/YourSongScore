@@ -1,6 +1,13 @@
 // Normal-analysis scoring audit. No dependency on A2, audio or provider APIs.
 // Part A: literal historical predicates must not follow the current writer version.
 export const CALIBRATION_VERSION = "listening-calibration-v1";
+export const TECHNICAL_AUTHORITY_VERSION = "auralis-technical-authority-v1" as const;
+export const usesTechnicalAuthority = (c:any):boolean =>
+ c?.calibrationAudit?.version==="measured-scoring-v2" &&
+ c.calibrationAudit.technicalAuthorityVersion===TECHNICAL_AUTHORITY_VERSION;
+export function isTechnicalAuthorityEnabled(env:Readonly<Record<string,unknown>>):boolean {
+ return env.YSS_AURALIS_MEASURED_SCORING==="true" && env.YSS_AURALIS_TECHNICAL_AUTHORITY==="true";
+}
 export const isCalibrationV1 = (c:any):boolean => c?.calibrationAudit?.version==="evidence-calibration-v1";
 export const isCalibrationV2 = (c:any):boolean => c?.calibrationAudit?.version==="evidence-calibration-v2";
 export const isListeningCalibrationV1 = (c:any):boolean => c?.calibrationAudit?.version==="listening-calibration-v1";
@@ -14,7 +21,7 @@ export const isFrozenCalibrationReport = (c:any):boolean => isCalibrationV1(c)||
 type AuditValue = number | null;
 type Stage = { stage: string; score: AuditValue; applicable: boolean; reason: string };
 export type MetricAudit = { evidenceFunnel?: EvidenceFunnel; assessmentStatus?: AssessmentStatus; proposedScore?: AuditValue; contribution?: AuditValue; path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
-export type CalibrationAudit = { version: typeof CALIBRATION_VERSION | "evidence-calibration-v1" | "evidence-calibration-v2" | "measured-scoring-v1" | "measured-scoring-v2"; parentResults?:Record<string,CalibrationParentResult>; titleSource?:"USER"|"EMBEDDED"|"PLATFORM"|"FILENAME"|"UNKNOWN"; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
+export type CalibrationAudit = { version: typeof CALIBRATION_VERSION | "evidence-calibration-v1" | "evidence-calibration-v2" | "measured-scoring-v1" | "measured-scoring-v2"; technicalAuthorityVersion?:typeof TECHNICAL_AUTHORITY_VERSION; mainFindings?:Record<string,Evidence[]>; parentResults?:Record<string,CalibrationParentResult>; titleSource?:"USER"|"EMBEDDED"|"PLATFORM"|"FILENAME"|"UNKNOWN"; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
 const numeric = (x: unknown): AuditValue => typeof x === "number" && Number.isFinite(x) ? x : null;
 const text = (x: unknown) => typeof x === "string" ? x.slice(0, 4000) : "";
 const at = (root: any, path: string) => path.split(".").reduce((v, key) => v?.[key], root);
@@ -43,9 +50,10 @@ function snapshot(c: any, path: string) {
     commentary: text(parent ? node[parent[1]] : node.commentary ?? node.feedback),
     tier: typeof node.qualityTier === "string" ? node.qualityTier : null };
 }
-export function initializeCalibrationAudit(c: any, measured:boolean|"measured-scoring-v1"=false) {
+export function initializeCalibrationAudit(c: any, measured:boolean|"measured-scoring-v1"=false,technical=false) {
   if (!c || c.calibrationAudit) return;
   c.calibrationAudit = {version:measured==="measured-scoring-v1"?measured:measured?"measured-scoring-v2":CALIBRATION_VERSION,metrics:{},hypotheticalCaps:{}};
+  if(measured===true&&technical===true)c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_VERSION;
   captureCalibrationCall(c,0);
 }
 export function captureCalibrationCall(c: any, call: number) {
@@ -448,6 +456,35 @@ export function reconcileCalibrationAgreement(c:any):AgreementResult {
   const agreed=haveBoth&&phraseKey(first.text)!==""&&phraseKey(first.text)===phraseKey(last.text);
   return {sources,lyricStatus:agreed?"MODEL_AGREEMENT":haveBoth?"DISAGREEMENT":"NOT_ESTABLISHED",lyricPhrase:agreed?first.text:null};
 }
+export const MAIN_FINDING_PATHS = Object.freeze([
+ "subMetricsCall1.spectralMatch","subMetricsCall1.midrangeSpacing","subMetricsCall1.stereoWidth",
+ "subMetricsCall1.sibilanceShaving","subMetricsCall1.dynamicVariety","subMetricsCall1.spaceAndDensity",
+ "subMetricsCall1.paletteCohesion","subMetricsCall1.aestheticDesign","subMetricsCall1.lowEndDivision",
+ "subMetricsCall3.instrumentalStagingSubs.transientPunch","subMetricsCall3.instrumentalStagingSubs.instrumentalWarmth",
+ "subMetricsCall3.vocalTrackingSubs.pitchAccuracy","subMetricsCall3.vocalTrackingSubs.dynamicDelivery",
+ "subMetricsCall3.compositionFlowSubs.structuralBuild","subMetricsCall3.compositionFlowSubs.sectionalContrast",
+ "subMetricsCall2.acousticTension.dynamicModulation","subMetricsCall2.acousticTension.climaxTrajectory"
+]);
+export const MAIN_FINDINGS_PROMPT = "\nIn mainFindingsJson, return a JSON STRING encoding an array of {path,weaknesses} entries for actual CLEAR consequential listening concerns only, with fields observation, location, consequence, confidence (CLEAR), sourceNames (array), lyricPhrase (string), severity (MINOR_ISOLATED / NOTICEABLE_LIMITED / STRUCTURAL / SEVERE), recurrence (ISOLATED / REPEATED / THROUGHOUT), impact (MINOR / NOTICEABLE / MATERIAL / SEVERE). Use [] if none. No inferred defects from a spectrum or filename. No duplicate paths. Allowed paths: "+JSON.stringify(MAIN_FINDING_PATHS);
+export function captureTechnicalMainFindings(c:any) {
+ if(!usesTechnicalAuthority(c))return;
+ const raw=c.mainFindingsJson;delete c.mainFindingsJson;
+ const findings:Record<string,Evidence[]>={};
+ try {
+  if(typeof raw==="string"&&raw.length<=24000){
+   const items=JSON.parse(raw);
+   if(Array.isArray(items)&&items.length<=MAIN_FINDING_PATHS.length){
+    const seen=new Set<string>();
+    for(const item of items){
+     if(!item||!MAIN_FINDING_PATHS.includes(item.path)||seen.has(item.path)||!Array.isArray(item.weaknesses)||item.weaknesses.length>3)return;
+     seen.add(item.path);
+     findings[item.path]=funnelPart(item.weaknesses,true,()=>true).accepted.filter(e=>e.impact!=="MINOR");
+    }
+   }
+  }
+ }catch{return;}
+ c.calibrationAudit.mainFindings=findings;
+}
 export function applyCalibrationReconciledEvidence(c:any) {
   if(!usesEvidenceCalibration(c))return;
   const agreement=reconcileCalibrationAgreement(c);
@@ -470,6 +507,28 @@ export function applyCalibrationReconciledEvidence(c:any) {
     return [...dependencies].every(name=>allowed.has(name))&&phrases.every(phrase=>!!agreement.lyricPhrase&&phraseKey(phrase)!==""&&phraseKey(phrase)===phraseKey(agreement.lyricPhrase));
   };
   applyCalibrationEvidence(c,eligible);
+ if(usesTechnicalAuthority(c)){
+  for(const row of Object.values(c.calibrationAudit.metrics) as MetricAudit[]){
+   if(!row.originalTier||row.path.endsWith(".mudPrevention"))continue;
+   const m=at(c,row.path);
+   if(!m||m.applicable===false||m.scoringStatus==="DIAGNOSTIC_ONLY")continue;
+   const competing=(c.calibrationAudit.mainFindings?.[row.path]??[]).filter((e:Evidence)=>eligible(e,row.path));
+   if(competing.length){
+    m.technicalMainConcerns=competing;
+    // A main-pass claim is not a measured defect. Do not erase it or impose a new cap.
+    if(!competing.every((main:Evidence)=>(m.acceptedWeaknesses??[]).some((e:Evidence)=>e.impact!=="MINOR"&&e.location===main.location&&e.observation===main.observation))){
+     m.technicalListeningConflict=true;
+     if(!(row.assessmentStatus==="SUPPORTED"&&numeric(m.score)!==null&&m.score<85)){m.calibrationAssessmentStatus="LIMITED_EVIDENCE";row.assessmentStatus="LIMITED_EVIDENCE";}
+     row.stages.push({stage:"TECHNICAL_CONFLICT",score:null,applicable:true,reason:"MAIN_CONCERN_UNRESOLVED_BY_DETAIL"});
+    }
+   }
+   if(row.assessmentStatus==="LIMITED_EVIDENCE"){
+    m.score=null;row.contribution=null;
+    m.commentary="Provisional listening proposal "+(row.proposedScore??"unavailable")+"; no confirmed numeric listening contribution. "+(m.technicalListeningConflict?"Main-pass concern remains unresolved. ":"");
+    row.stages.push({stage:"TECHNICAL_EVIDENCE",score:null,applicable:true,reason:"UNSUPPORTED_PROPOSAL_AUDIT_ONLY"});
+   }
+  }
+ }
   for(const row of Object.values(c.calibrationAudit.metrics) as MetricAudit[]){
     if(!row.originalTier)continue;
     const metric=at(c,row.path);
@@ -515,7 +574,7 @@ const summaryWeights:Record<string,number[]>={
  "subMetricsCall2.acousticTension":[50,50],
  "subMetricsCall2.songwritingDensity":[50,50]
 };
-export type CalibrationParentResult={score:number|null;status:"SUPPORTED"|"PROVISIONAL"|"UNAVAILABLE"|"NOT_APPLICABLE";applicableCount:number;provisionalCount:number;unavailableCount:number;applicableWeight:number;uncertainWeight:number;mainScore:number|null;delta:number|null;discrepancy:"NOT_MATERIAL"|"DIRECTION_SUPPORTED"|"EVIDENCE_LIMITED"|"UNRESOLVED";prominent:boolean};
+export type CalibrationParentResult={score:number|null;status:"SUPPORTED"|"PROVISIONAL"|"UNAVAILABLE"|"NOT_APPLICABLE";applicableCount:number;provisionalCount:number;unavailableCount:number;applicableWeight:number;uncertainWeight:number;mainScore:number|null;delta:number|null;discrepancy:"NOT_MATERIAL"|"DIRECTION_SUPPORTED"|"EVIDENCE_LIMITED"|"UNRESOLVED";prominent:boolean; provisionalDetailEstimate?:number|null};
 export function getCalibrationParentResults(c:any):Record<string,CalibrationParentResult>{
  if(!usesEvidenceCalibration(c))return {};
  const result:Record<string,CalibrationParentResult>={};
@@ -523,18 +582,24 @@ export function getCalibrationParentResults(c:any):Record<string,CalibrationPare
    const all=keys.map((key,i)=>({key,weight:summaryWeights[parent][i],metric:at(c,metricPath(key)),failed:c?.["subMetricsCall"+key[0]+"Failed"]===true}));
    const applicable=all.filter(v=>v.failed?failedMetricApplicability(c,metricPath(v.key))!==false:v.metric?.applicable!==false);
    const available=applicable.filter(v=>!v.failed&&numeric(v.metric?.score)!==null);
-   const unavailable=applicable.filter(v=>v.failed||numeric(v.metric?.score)===null);
-   const provisional=available.filter(v=>v.metric?.calibrationAssessmentStatus!=="SUPPORTED"&&v.metric?.calibrationAssessmentStatus!=="MEASURED");
+   const technical=usesTechnicalAuthority(c);
+   const provisional=applicable.filter(v=>!v.failed&&(numeric(v.metric?.score)!==null||technical&&v.metric?.calibrationAssessmentStatus==="LIMITED_EVIDENCE")&&v.metric?.calibrationAssessmentStatus!=="SUPPORTED"&&v.metric?.calibrationAssessmentStatus!=="MEASURED");
+   const unavailable=applicable.filter(v=>(v.failed||numeric(v.metric?.score)===null)&&!provisional.includes(v));
    const total=applicable.reduce((s,v)=>s+v.weight,0);
    const uncertain=provisional.concat(unavailable).reduce((s,v)=>s+v.weight,0);
    const availableWeight=available.reduce((s,v)=>s+v.weight,0);
-   const score=availableWeight?Math.round(available.reduce((s,v)=>s+v.metric.score*v.weight,0)/availableWeight):null;
-   const status=total===0?"NOT_APPLICABLE":score===null?"UNAVAILABLE":uncertain/total>=.25?"PROVISIONAL":"SUPPORTED";
+   const detailScore=availableWeight?Math.round(available.reduce((s,v)=>s+v.metric.score*v.weight,0)/availableWeight):null;
+    const conflict=technical&&applicable.some(v=>v.metric?.technicalListeningConflict===true);
+    const proposed=applicable.map(v=>({weight:v.weight,score:numeric(v.metric?.score)??numeric(v.metric?.calibrationProposedScore)}));
+    const provisionalDetailEstimate=technical&&total>0&&proposed.every(v=>v.score!==null)?Math.round(proposed.reduce((s,v)=>s+v.score!*v.weight,0)/total):null;
+    const score=technical&&(conflict||(total>0&&uncertain/total>=.25))?null:detailScore;
+   const status=total===0?"NOT_APPLICABLE":technical&&score===null&&provisionalDetailEstimate!==null?"PROVISIONAL":score===null?"UNAVAILABLE":uncertain/total>=.25?"PROVISIONAL":"SUPPORTED";
    const mainScore=numeric(c.calibrationAudit?.metrics?.[parent]?.mappedScore);
-   const delta=mainScore===null||score===null?null:score-mainScore;
-   const directional=available.some(v=>delta!==null&&(delta>0?(v.metric.acceptedWeaknesses??[]).some((e:Evidence)=>e.impact!=="MINOR"):(v.metric.acceptedStrengths??[]).length>0));
+   const comparison=technical?(score??provisionalDetailEstimate):score;
+    const delta=mainScore===null||comparison===null?null:comparison-mainScore;
+   const directional=available.some(v=>delta!==null&&((technical?delta<0:delta>0)?(v.metric.acceptedWeaknesses??[]).some((e:Evidence)=>e.impact!=="MINOR"):(v.metric.acceptedStrengths??[]).length>0));
    const discrepancy=delta===null||Math.abs(delta)<8?"NOT_MATERIAL":status==="PROVISIONAL"||status==="UNAVAILABLE"?"EVIDENCE_LIMITED":directional?"DIRECTION_SUPPORTED":"UNRESOLVED";
-   result[parent]={score,status,applicableCount:applicable.length,provisionalCount:provisional.length,unavailableCount:unavailable.length,applicableWeight:total,uncertainWeight:uncertain,mainScore,delta,discrepancy,prominent:delta!==null&&Math.abs(delta)>=15};
+   result[parent]={score,status,applicableCount:applicable.length,provisionalCount:provisional.length,unavailableCount:unavailable.length,applicableWeight:total,uncertainWeight:uncertain,mainScore,delta,discrepancy,prominent:delta!==null&&Math.abs(delta)>=15,...(technical?{provisionalDetailEstimate}:{})};
  }
  return result;
 }
@@ -545,13 +610,13 @@ export function refreshCalibrationParents(c:any){
   const m=at(c,row.path);
   if(m?.applicable===false){row.assessmentStatus="NOT_APPLICABLE";row.contribution=null;}
   else if(m?.scoringStatus==="DIAGNOSTIC_ONLY"){row.assessmentStatus="DIAGNOSTIC_ONLY";row.contribution=null;}
-  else if(m){row.contribution=numeric(m.score);if(row.contribution===null)row.assessmentStatus="UNAVAILABLE";}
+  else if(m){row.contribution=numeric(m.score);if(row.contribution===null&&!(usesTechnicalAuthority(c)&&row.assessmentStatus==="LIMITED_EVIDENCE"))row.assessmentStatus="UNAVAILABLE";}
  }
  const results=getCalibrationParentResults(c);
  c.calibrationAudit.parentResults=results;
  for(const [parent,r] of Object.entries(results)){
   const parts=parent.split("."),field=parts.pop()!,node=at(c,parts.join("."));
-  if(r.score===null||!node)continue;
+  if(!node||(r.score===null&&!usesTechnicalAuthority(c)))continue;
   if(parent.startsWith("subMetricsCall2.")){if(node[field])node[field].score=r.score;}
   else node[field]=r.score;
  }
@@ -559,8 +624,8 @@ export function refreshCalibrationParents(c:any){
 export function calibrationParentNote(r:CalibrationParentResult|undefined):string{
  if(!r)return "";
  const counts=r.provisionalCount+" of "+r.applicableCount+" applicable assessments provisional; "+r.unavailableCount+" unavailable";
- const discrepancy=r.discrepancy==="NOT_MATERIAL"?"": " Main-pass "+r.mainScore+" vs weighted detail "+r.score+"; "+(r.discrepancy==="DIRECTION_SUPPORTED"?"accepted child evidence supports the direction of the original judgment, but does not resolve the discrepancy.":r.discrepancy==="EVIDENCE_LIMITED"?"discrepancy evidence-limited.":"discrepancy unresolved.")+(r.prominent?" Large difference requires review.":"");
- return (r.status==="PROVISIONAL"?"Provisional parent. ":r.status==="UNAVAILABLE"?"Detailed assessment unavailable; any retained main-pass estimate is provisional. ":r.status==="NOT_APPLICABLE"?"Not applicable. ":"")+counts+(r.unavailableCount?"; unavailable weights renormalized where numeric detail exists":"")+"."+discrepancy;
+ const discrepancy=r.discrepancy==="NOT_MATERIAL"?"": " Main-pass "+r.mainScore+" vs weighted detail "+(r.score??r.provisionalDetailEstimate??"unavailable")+"; "+(r.discrepancy==="DIRECTION_SUPPORTED"?"accepted child evidence supports the direction of the difference, but does not resolve the discrepancy.":r.discrepancy==="EVIDENCE_LIMITED"?"discrepancy evidence-limited.":"discrepancy unresolved.")+(r.prominent?" Large difference requires review.":"");
+ return (r.status==="PROVISIONAL"?"Provisional parent. ":r.status==="UNAVAILABLE"?"Detailed assessment unavailable; any retained main-pass estimate is provisional. ":r.status==="NOT_APPLICABLE"?"Not applicable. ":"")+counts+(r.unavailableCount&&r.score!==null?"; unavailable weights renormalized where numeric detail exists":"")+"."+discrepancy+(r.provisionalDetailEstimate!=null&&r.score===null?" Detailed proposal "+r.provisionalDetailEstimate+" retained for review only; no confirmed parent score.":"");
 }
 // Use the canonical scored paths, not the transport's auxiliary/diagnostic fields.
 const scoredMetricPaths = (call:number) => (metricGroups[call]??[]).filter(key=>
@@ -680,15 +745,17 @@ export function summarizeCalibrationParents(c:any) {
  refreshCalibrationParents(c);
  c.calibrationParentSummaries={};
  for(const [parent,keys] of Object.entries(summaryGroups)){
-   const children=keys.map(k=>({key:k,metric:at(c,metricPath(k))})).filter(v=>v.metric?.applicable!==false&&numeric(v.metric?.score)!==null);
+   const children=keys.map(k=>({key:k,metric:at(c,metricPath(k))})).filter(v=>v.metric&&v.metric.applicable!==false&&(numeric(v.metric.score)!==null||usesTechnicalAuthority(c)&&v.metric.calibrationAssessmentStatus==="LIMITED_EVIDENCE"));
    if(!children.length){c.calibrationParentSummaries[parent]=calibrationParentNote(c.calibrationAudit.parentResults?.[parent])+" No applicable saved child assessments.";continue;}
    const fragments=children.map(({key,metric})=>{
      if(isMeasuredScoringPolicy(c)&&["MEASURED","MEASURED_CONFIRMED","LISTENING_ESTIMATE","LISTENING_PRESERVED","LISTENING_ONLY"].includes(metric.measurementAuthority))return displayName(key)+": "+metric.commentary;
      const strength=metric.acceptedStrengths?.[0], weakness=metric.acceptedWeaknesses?.[0];
-     const observed=[strength?"Strength ("+strength.location+"): "+strength.observation:null,weakness?"Weakness ("+weakness.location+"): "+weakness.observation:null].filter(Boolean);
+     const mainConcern=usesTechnicalAuthority(c)&&metric.technicalListeningConflict?metric.technicalMainConcerns?.[0]:null;
+     const fact=usesTechnicalAuthority(c)?metric.technicalFact:null;
+     const observed=[strength?"Strength ("+strength.location+"): "+strength.observation:null,weakness?"Weakness ("+weakness.location+"): "+weakness.observation:null,mainConcern?"Unresolved main-pass concern ("+mainConcern.location+"): "+mainConcern.observation:null].filter(Boolean);
      const audit=c.calibrationAudit.metrics[metricPath(key)] as MetricAudit|undefined;
      const changed=audit?.stages.some(v=>v.score!==audit.mappedScore);
-     return displayName(key)+": "+(observed.length?observed.join("; "):"No corroborated specific finding retained")+(metric.calibrationUnconfirmedMentions?.length?"; incidental source identity unconfirmed":"")+(metric.calibrationAssessmentStatus==="LIMITED_EVIDENCE"?"; provisional estimate "+metric.calibrationProposedScore+", aggregate contribution "+metric.score:"")+(changed?"; scoring adjustment recorded in provenance":"")+".";
+     return displayName(key)+": "+(fact?"Auralis: "+fact+" ":"")+(observed.length?observed.join("; "):"No corroborated specific finding retained")+(metric.calibrationUnconfirmedMentions?.length?"; incidental source identity unconfirmed":"")+(metric.calibrationAssessmentStatus==="LIMITED_EVIDENCE"?"; provisional estimate "+metric.calibrationProposedScore+", aggregate contribution "+(metric.score??"withheld"):"")+(changed?"; scoring adjustment recorded in provenance":"")+".";
    });
    c.calibrationParentSummaries[parent]=calibrationParentNote(c.calibrationAudit.parentResults?.[parent])+" "+fragments.join(" ");
  }

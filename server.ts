@@ -9,7 +9,7 @@ import { GoogleGenAI as A2PilotGoogleGenAI } from "@google/genai-a2-pilot";
 import dotenv from "dotenv";
 import { GENRE_MAP } from "./src/data/musicData";
 import { parseAuralisNarrativePacket, formatAuralisNarrativeContext, selectAuralisHybridInputs, computeMixBalanceScore, markMudPreventionDiagnosticOnly, MUD_DIAGNOSTIC_SCORING_VERSION } from "./src/lib/mudPreventionDiagnostic";
-import { isMeasuredScoringPolicy, usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure } from "./src/lib/scoringCalibration";
+import { isMeasuredScoringPolicy, usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure, isTechnicalAuthorityEnabled, MAIN_FINDINGS_PROMPT, captureTechnicalMainFindings, usesTechnicalAuthority } from "./src/lib/scoringCalibration";
 import { captureA2ServerProductionInputs, captureA2ServerMixInputs, captureA2ServerSpectralScore } from "./src/lib/a2ScoringProvenance";
 import { withholdA2RawEvidence, getRestrictedA2RawEvidence } from "./src/lib/a2InternalEvidence";
 import { describeLowEndGateFactors, captureA2OriginalAssertionSnapshot } from "./src/lib/sourceVerificationDiagnostics";
@@ -18,11 +18,12 @@ import { a2PilotContext, a2PilotOnError, executeA2PilotProviderOperation,
   a2PilotGenerateContentOptions, configuredA2PilotLedger, beginA2Pilot,
   finishA2PilotIfActive, acknowledgeA2PilotBrowser, isA2PilotRequest } from "./src/lib/a2PilotSafety";
 
-import { buildMeasuredCandidate, readMeasuredMp3FrameSampleRate, isMeasuredScoringEnabled } from "./src/lib/measuredScoring";
+import { buildMeasuredCandidate, readMeasuredMp3FrameSampleRate, isMeasuredScoringEnabled, selectTechnicalReference } from "./src/lib/measuredScoring";
 
 dotenv.config();
 // Default OFF. Only the server selects the new policy for fresh normal analyses.
 const measuredScoringEnabled=()=>isMeasuredScoringEnabled(process.env);
+const technicalAuthorityEnabled=()=>isTechnicalAuthorityEnabled(process.env)&&!isA2PilotRequest();
 
 const app = express();
 const PORT = 3000;
@@ -332,6 +333,10 @@ function normalEvidenceSchema(schema:any,main=false):any {
     decision:{type:Type.STRING,enum:["CONFIRM","QUESTION","REJECT"]}},required:["name","confidence","decision"]}};
   copy.properties.hookPhrase={type:Type.OBJECT,properties:{text:{type:Type.STRING},confidence:{type:Type.STRING,enum:["CLEAR","PROBABLE","UNCERTAIN"]}},required:["text","confidence"]};
   copy.required=[...(copy.required??[]),"audibleSources","hookPhrase"];
+  if(main&&technicalAuthorityEnabled()){
+    copy.properties.mainFindingsJson={type:Type.STRING};
+    copy.required.push("mainFindingsJson");
+  }
   return main ? copy : addCompactCalibrationEvidenceSchema(copy);
 }
 function normalEvidenceContext(context:string){
@@ -342,7 +347,8 @@ function normalEvidenceContext(context:string){
 }
 const NORMAL_APPLICABILITY_AND_SAFETY_PROMPT = "\nHANDLING TRACKS WITHOUT VOCALS OR LYRICS - MANDATORY: For a genuine instrumental with no vocals, set applicable=false for pitchAccuracy, dynamicDelivery, vocalLayerFit, syllabicPlacement, vocalPocketing, poeticBrevity, meaningClarity and clicheAvoidance, and set the parent lyricalImpact.applicable and performance.vocalApplicable to false. When vocals exist but discernible lyrics do not, set only lyric-dependent fields (syllabicPlacement, poeticBrevity, meaningClarity, clicheAvoidance and lyricalImpact.applicable) to false; assess actual vocal performance and phrasing where present. An instrumental passage within a track containing vocals or lyrics does not make the whole track instrumental: assess relevant passages. For an inapplicable field provide the required schema fields, a zero score placeholder wherever a numeric score is requested, and commentary explaining absence; a required tier is a placeholder only and must not be interpreted as quality. Never reward absence or penalize the missing element. Instrumental performance and staging remain applicable regardless of vocals.\nELEMENT-LEVEL ABSENCE - MANDATORY: Sibilance Shaving is vocal/spoken consonant control only; if no such source exists mark N/A, not excellent. Vocal Layer Fit is N/A for a genuinely solo lead without doubling, harmony or stacked layers; carefully check for subtle or section-specific layers before declaring absence. If present, assess actual interaction. Low-End Division is applicable only if a specifically identifiable CLEAR kick/drum-like low percussion role and separate independent sustained bass foundation are audible; return all existing role, source, cue and certainty fields. Pitched attacks, generic pulses and shared low register are not independent percussion and bass. Do not invent sources; if either role is absent or uncertain mark N/A.\nPARENT-SCORE COMPUTATION: Exclude inapplicable placeholders and reweight remaining applicable children using existing weights. If vocalLayerFit is N/A but lead vocals exist, vocalApplicable stays true and vocalScore reflects only pitchAccuracy and dynamicDelivery. Melodic hooks use intervalMemory when syllabicPlacement is N/A; songwriting density uses the remaining applicable child, or is not applicable if neither applies. Do not fabricate scores for absent elements.\nFIELD DEFINITION - pitchAccuracy (part of vocalTrackingSubs): judges genuine pitch drift and intonation stability ONLY - do not confuse this with vocal timbre. A raspy, gritty, distorted, or aggressive vocal delivery (common in rock, punk, blues, and similar genres) can create the AUDITORY IMPRESSION of pitch instability due to the vocal's harmonic complexity and grain, without the singer actually being off-pitch. Before assigning an adverse tier, confirm the note is genuinely landing on the wrong pitch relative to the underlying harmony - not simply that the vocal has a rough, unpolished, or grainy tonal quality. A technically in-tune singer with a naturally raspy or aggressive voice can demonstrate excellent control; reserve adverse assessments for cases where the actual pitch center is audibly wrong, not merely where the vocal timbre sounds \"imperfect\" or \"raw.\" ADDITIONALLY: if real Detected Melody/Pitch Data is provided in the context above, use it as supporting evidence, keeping in mind the caveat that it reflects the dominant mix pitch generally, not confirmed-isolated vocal - weight your own listening impression more heavily than this data specifically for pitchAccuracy, unlike chordDynamics and melody where the detected data should be primary.\nCRITICAL - LYRIC TRANSCRIPTION HONESTY (applies to meaningClarity, clicheAvoidance, and hookPlacement): If your commentary quotes specific lyric lines as evidence, you must be genuinely highly confident that transcription is accurate to what is actually sung. Never invent or reconstruct a plausible-sounding lyric and present it as a real quote - this is a serious factual error. If you are not certain of the exact words, describe the theme, imagery, or emotional content instead of quoting a specific line.\n";
 function normalSubmetricPrompt(call:number){
-  return "Independent blind audio analysis. Return exactly the requested schema. Do not use artist/title recognition, prior parent judgments or fame. Do not infer processing techniques or quote uncertain lyrics. "+NORMAL_CALIBRATION_PROMPT+"\n"+NORMAL_METRIC_DEFINITIONS[call]+NORMAL_APPLICABILITY_AND_SAFETY_PROMPT+SOURCE_AGREEMENT_PROMPT+compactCalibrationEvidencePrompt(call===1?SUBMETRICS_SCHEMA_1:call===2?SUBMETRICS_SCHEMA_2:SUBMETRICS_SCHEMA_3);
+  return "Independent blind audio analysis. Return exactly the requested schema. Do not use artist/title recognition, prior parent judgments or fame. Do not infer processing techniques or quote uncertain lyrics. "+NORMAL_CALIBRATION_PROMPT+"\n"+NORMAL_METRIC_DEFINITIONS[call]+NORMAL_APPLICABILITY_AND_SAFETY_PROMPT+SOURCE_AGREEMENT_PROMPT+compactCalibrationEvidencePrompt(call===1?SUBMETRICS_SCHEMA_1:call===2?SUBMETRICS_SCHEMA_2:SUBMETRICS_SCHEMA_3)+
+    (technicalAuthorityEnabled()?"\nTechnical authority: choose a tier after a metric-specific finding. Routine functionality alone is not creative achievement. A merely adequate result with a located meaningful limitation belongs below professional. Do not give a positive finding just because no fault is established; empty evidence is an honest non-contributing estimate. For engineering, describe perceptual consequences separately from measurements; do not restate or contradict deterministic measurement facts.":"");
 }
 const SOURCE_AGREEMENT_PROMPT = " Independently list audibleSources (name, confidence, decision CONFIRM/QUESTION/REJECT). The main pass uses CONFIRM for observations; other passes may question or reject earlier candidates or add new candidates. For hookPhrase return the independently heard short hook text and confidence, or empty text if uncertain/no lyrics. Do not quote lyrics in public commentary; discuss theme instead. When a strength or weakness depends on a specific source or lyric, populate sourceNames or lyricPhrase rather than omitting the dependency. Model agreement is not ground truth.";
 const NORMAL_MAIN_PROMPT = `Provide a constructive professional music critique from the supplied audio and evidence, respecting the provided genre taxonomy and valid metadata. Classify vocal and lyric applicability accurately; distinguish a genuinely instrumental piece from an instrumental passage. Use genre-neutral assessment and source-neutral roles when exact identities are uncertain. Do not infer original/cover, fame, commercial success, specific production methods or search rankings from audio. Return all required schema fields. Parent numeric assessments are provisional when child assessments will be available. Keep recommendations conditional on audible findings and never invent specific EQ settings, processing or faults. Describe actual musical form rather than imposing pop labels. Do not use artist recognition as evidence. `+NORMAL_CALIBRATION_PROMPT+NORMAL_APPLICABILITY_AND_SAFETY_PROMPT+SOURCE_AGREEMENT_PROMPT;
@@ -2214,7 +2220,7 @@ async function performCritiqueAnalysis(
       model: "gemini-2.5-flash",
       contents: normalizedContents,
       config: {
-        systemInstruction: isA2PilotRequest() ? systemInstruction : NORMAL_MAIN_PROMPT + (systemInstruction.startsWith(SYSTEM_PROMPT) ? systemInstruction.slice(SYSTEM_PROMPT.length) : ""),
+        systemInstruction: isA2PilotRequest() ? systemInstruction : NORMAL_MAIN_PROMPT + (technicalAuthorityEnabled()?MAIN_FINDINGS_PROMPT:"") + (systemInstruction.startsWith(SYSTEM_PROMPT) ? systemInstruction.slice(SYSTEM_PROMPT.length) : ""),
         responseMimeType: "application/json",
         responseSchema: isA2PilotRequest() ? CRITIQUE_SCHEMA : normalEvidenceSchema(CRITIQUE_SCHEMA,true),
         temperature: temp,
@@ -2525,7 +2531,8 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       SYSTEM_PROMPT,
       threeX
     );
-    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled());
+    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled(),technicalAuthorityEnabled());
+    if(!isA2PilotRequest())captureTechnicalMainFindings(parsedCritique);
     parsedCritique.productionFinishEvidence = productionFinishEvidence;
     parsedCritique.productionScoringVersion = MUD_DIAGNOSTIC_SCORING_VERSION;
     if (isA2PilotRequest()) {
@@ -2650,7 +2657,9 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
     else delete parsedCritique.auralisNarrativeMeasurements;
     if(isMeasuredScoringPolicy(parsedCritique)&&!isA2PilotRequest()){
       const frameRate=/\.mp3$/i.test(req.file.originalname)?readMeasuredMp3FrameSampleRate(req.file.buffer):null;
-      parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,narrativeMeasurements,req.file.size,frameRate!==null,frameRate,parsedCritique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
+      if(usesTechnicalAuthority(parsedCritique))parsedCritique.technicalReferenceSelection=selectTechnicalReference(parsedCritique.vibe,{
+        genre:req.body.technicalReferenceGenre,subgenre:req.body.technicalReferenceSubgenre});
+      parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(usesTechnicalAuthority(parsedCritique)?parsedCritique.technicalReferenceSelection.selected:parsedCritique.vibe,narrativeMeasurements,req.file.size,frameRate!==null,frameRate,parsedCritique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
     }
     res.json({ critique: parsedCritique });
   } catch (error: any) {
@@ -2845,7 +2854,8 @@ app.post("/api/critique-url", async (req, res) => {
       SYSTEM_PROMPT,
       !!threeX
     );
-    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled());
+    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled(),technicalAuthorityEnabled());
+    if(!isA2PilotRequest())captureTechnicalMainFindings(parsedCritique);
     parsedCritique.productionFinishEvidence = productionFinishEvidence;
     parsedCritique.productionScoringVersion = MUD_DIAGNOSTIC_SCORING_VERSION;
 
@@ -2939,7 +2949,10 @@ app.post("/api/critique-url", async (req, res) => {
     // Ordinary API responses and Excel reports never contain raw A2 commentary.
     withholdA2RawEvidence(parsedCritique);
     delete parsedCritique.auralisNarrativeMeasurements;
-    if(isMeasuredScoringPolicy(parsedCritique)&&!isA2PilotRequest())parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,null,null,false,null,parsedCritique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
+    if(isMeasuredScoringPolicy(parsedCritique)&&!isA2PilotRequest()){
+      if(usesTechnicalAuthority(parsedCritique))parsedCritique.technicalReferenceSelection=selectTechnicalReference(parsedCritique.vibe,null);
+      parsedCritique.measuredScoringCandidate=buildMeasuredCandidate(parsedCritique.vibe,null,null,false,null,parsedCritique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
+    }
     res.json({ critique: parsedCritique });
   } catch (error: any) {
     console.error("Error processing URL critique:", error);
@@ -3063,7 +3076,8 @@ app.post("/api/critique-spotify", async (req, res) => {
     // Validate the genre/subgenre pair BEFORE any sub-metric analysis runs. All of
     // Calls 1-3 are genre-aware, so validating only at the end meant the entire detailed
     // analysis could be computed against an invalid pair and merely relabelled afterwards.
-    if (!isA2PilotRequest()) initializeCalibrationAudit(critique,measuredScoringEnabled());
+    if (!isA2PilotRequest()) initializeCalibrationAudit(critique,measuredScoringEnabled(),technicalAuthorityEnabled());
+    if(!isA2PilotRequest())captureTechnicalMainFindings(critique);
     validateGenrePair(critique);
       console.log("[Call 1] Starting Sub-Metrics Call 1 (Spotify route)...");
       const subMetricsCall1 = await performSubMetricsCall1(audioPart, critique);
@@ -3129,7 +3143,10 @@ app.post("/api/critique-spotify", async (req, res) => {
     summarizeCalibrationParents(critique);
 
     withholdA2RawEvidence(critique);
-    if(isMeasuredScoringPolicy(critique)&&!isA2PilotRequest())critique.measuredScoringCandidate=buildMeasuredCandidate(critique.vibe,null,null,false,null,critique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
+    if(isMeasuredScoringPolicy(critique)&&!isA2PilotRequest()){
+      if(usesTechnicalAuthority(critique))critique.technicalReferenceSelection=selectTechnicalReference(critique.vibe,null);
+      critique.measuredScoringCandidate=buildMeasuredCandidate(critique.vibe,null,null,false,null,critique.calibrationAudit?.version==="measured-scoring-v1"?"measured-scoring-v1":"measured-scoring-v2");
+    }
     res.json({
       critique,
       trackInfo: {

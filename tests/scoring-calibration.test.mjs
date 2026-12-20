@@ -603,11 +603,11 @@ test("Phase 1C conservative MP3 format eligibility and server/browser integratio
  assert.equal(hasMeasuredMp3FrameSequence(b),true);assert.equal(hasMeasuredMp3FrameSequence(b.slice(0,420)),false);assert.equal(hasMeasuredMp3FrameSequence(new Uint8Array(834)),false);
  const server=await readFile(new URL("../server.ts",import.meta.url),"utf8"),app=await readFile(new URL("../src/App.tsx",import.meta.url),"utf8");
  assert.ok(server.includes("const measuredScoringEnabled=()=>isMeasuredScoringEnabled(process.env);"));
- assert.equal((server.match(/if \(!isA2PilotRequest\(\)\) initializeCalibrationAudit\([^\n]+measuredScoringEnabled\(\)\)/g)||[]).length,3);
+ assert.equal((server.match(/if \(!isA2PilotRequest\(\)\) initializeCalibrationAudit\([^\n]+measuredScoringEnabled\(\),technicalAuthorityEnabled\(\)\)/g)||[]).length,3);
  assert.ok(server.includes("readMeasuredMp3FrameSampleRate(req.file.buffer)"));
  assert.ok(server.includes("req.file.size,frameRate!==null,frameRate"));
  assert.ok(app.includes("isMeasuredScoringPolicy(critique)?null:revised"));
- assert.ok(app.includes("completeMeasuredScoring(overriddenCritique,selectedFile,narrativeEvidence?.narrativePacket,auralisEvidence?.sourceLineage)"));
+ assert.ok(app.includes("completeMeasuredScoring(overriddenCritique,selectedFile,narrativeEvidence?.narrativePacket,auralisEvidence?.sourceLineage,savedMasterEq)"));
  assert.ok(app.includes("completeMeasuredScoring(overriddenFinalCritique,queuedEvidenceFile,queuedEvidence?.narrativePacket,queuedEvidence?.sourceLineage)"));
  assert.ok(app.includes("completeMeasuredScoring(critique,file,batchPacket,batchLineage)"));
 });
@@ -943,4 +943,88 @@ test("Phase 1E Country outlier and reduced dynamics: validated physical measurem
  assert.equal(d.measurementConfidence,"VALIDATED");assert.equal(d.audibleWeaknessCorroborated,false);
  assert.equal(getCalibrationParentResults(rock)["scores.commercialReadiness"].uncertainWeight,20);
  assert.equal(rock.subMetricsCall1.dynamicVariety.calibrationAssessmentStatus,"LIMITED_EVIDENCE");
+});
+
+import { TECHNICAL_AUTHORITY_VERSION, isTechnicalAuthorityEnabled, usesTechnicalAuthority, captureTechnicalMainFindings } from "../src/lib/scoringCalibration.ts";
+import { selectTechnicalReference, buildTechnicalAuthorityFindings, applyTechnicalAuthorityNarratives } from "../src/lib/measuredScoring.ts";
+import { computeStreamingReadinessTrace } from "../src/lib/sourceVerificationDiagnostics.ts";
+
+test("expanded authority is default OFF, exact flags only, historical audit immutable",()=>{
+ for(const env of [{},{YSS_AURALIS_MEASURED_SCORING:"true"},{YSS_AURALIS_TECHNICAL_AUTHORITY:"true"},{YSS_AURALIS_MEASURED_SCORING:"true",YSS_AURALIS_TECHNICAL_AUTHORITY:"TRUE"}])assert.equal(isTechnicalAuthorityEnabled(env),false);
+ assert.equal(isTechnicalAuthorityEnabled({YSS_AURALIS_MEASURED_SCORING:"true",YSS_AURALIS_TECHNICAL_AUTHORITY:"true"}),true);
+ const c={};initializeCurrentCalibrationAudit(c,true,true);assert.equal(usesTechnicalAuthority(c),true);
+ const d={};initializeCurrentCalibrationAudit(d,true);const old=JSON.stringify(d);initializeCurrentCalibrationAudit(d,true,true);assert.equal(JSON.stringify(d),old);assert.equal(usesTechnicalAuthority(d),false);
+});
+
+test("empty listening proposal is withheld, structured contradiction survives and no invented cap",()=>{
+ const concern={...weakness,observation:"Persistent upper-mid congestion",location:"chorus",consequence:"Lead contour becomes obscured",severity:"STRUCTURAL",impact:"MATERIAL",recurrence:"THROUGHOUT"};
+ const c={mixQuality:{score:75},subMetricsCall1:{midrangeSpacing:metric(85,{strengths:[],weaknesses:[]}),spectralMatch:metric(85),stereoWidth:metric(85,{strengths:[],weaknesses:[]})},mainFindingsJson:JSON.stringify([{path:"subMetricsCall1.spectralMatch",weaknesses:[concern]}])};
+ initializeCurrentCalibrationAudit(c,true,true);captureTechnicalMainFindings(c);captureCalibrationCall(c,1);applyCalibrationReconciledEvidence(c);summarizeCalibrationParents(c);
+ assert.equal(c.subMetricsCall1.midrangeSpacing.score,null);
+ assert.equal(c.subMetricsCall1.midrangeSpacing.calibrationProposedScore,85);
+ assert.equal(c.subMetricsCall1.spectralMatch.technicalListeningConflict,true);
+ assert.equal(c.mixQuality.score,null);
+ assert.match(c.calibrationParentSummaries["scores.commercialReadiness"],/Unresolved main-pass concern/);
+ assert.match(c.calibrationAudit.metrics["subMetricsCall1.spectralMatch"].originalCommentary,/Original assessment/);
+ assert.equal(c.mainFindingsJson,undefined);
+});
+
+test("validated explicit genre routing, shadow comparisons and deterministic factual narrative",()=>{
+ const f=phase1eFixture();f.c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_VERSION;
+ f.c.technicalReferenceSelection=selectTechnicalReference(f.c.vibe,null);
+ assert.equal(f.c.technicalReferenceSelection.family,"ROCK");
+ assert.equal(selectTechnicalReference(f.c.vibe,{genre:"Country",subgenre:"NOT REAL"}).source,"DETECTED");
+ assert.equal(finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage),true);
+ const findings=buildTechnicalAuthorityFindings(f.c,"Sampled local spectral observation");
+ assert.equal(findings.source,"BOUND_WORKER_MEASUREMENTS");assert.equal(findings.localizedDepartures.length,7);
+ assert.match(findings.dynamics,/not true peak/);assert.match(findings.midrange,/audible harshness require listening/);
+ f.c.mixQuality={score:85,frequencyBalance:{lowEnd:"Original listening"},stereoField:"Original stereo",dominanceIssues:"Original dominance"};
+ applyTechnicalAuthorityNarratives(f.c,findings);
+ assert.equal(findings.listeningContext.stereoField,"Original stereo");
+ assert.equal(f.c.mixQuality.stereoField,findings.stereo);
+ assert.match(f.c.mixQuality.dominanceIssues,/Sampled local spectral observation/);
+ assert.equal(f.c.mixQuality.score,85);
+ const g=phase1eFixture();g.c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_VERSION;g.c.technicalReferenceSelection=selectTechnicalReference(g.c.vibe,null);
+ finalizeMeasuredScoring(g.c,g.file,g.packet,{...g.lineage,pcmIdentityStatus:"UNVERIFIED"});
+ const unavailable=buildTechnicalAuthorityFindings(g.c,"untrusted profile");
+ assert.equal(unavailable.source,"UNAVAILABLE");assert.doesNotMatch(unavailable.localSpectrum,/untrusted profile/);
+});
+
+test("shared Streaming Readiness trace reproduces archived Drake counterfactual and cap",()=>{
+ const c={scores:{commercialReadiness:87,overallProduction:89}};
+ assert.equal(computeStreamingReadinessTrace(c,[{matchPercent:100}],null).final,91);
+ const altered={scores:{commercialReadiness:86,overallProduction:88}};
+ const trace=computeStreamingReadinessTrace(altered,[{matchPercent:89}],null);
+ assert.equal(trace.final,87);assert.equal(trace.skip+trace.completion,100);
+ assert.equal(computeStreamingReadinessTrace(altered,[{matchPercent:100}],null).final,91);
+ assert.equal(computeStreamingReadinessTrace(altered,[{matchPercent:100}],84).final,84);
+ const g={};initializeCurrentCalibrationAudit(g,true,true);
+ assert.equal(computeStreamingReadinessTrace(g,[{matchPercent:100}],null).final,null);
+});
+
+test("technical parent direction uses child weakness for downward changes and strength for upward changes",()=>{
+ const paths=["aestheticDesign","spaceAndDensity","paletteCohesion"];
+ const material={...weakness,impact:"MATERIAL",severity:"STRUCTURAL",recurrence:"THROUGHOUT"};
+ const fixture=(main,score,strengths,weaknesses)=>{
+  const c={scores:{overallProduction:main},subMetricsCall1:Object.fromEntries(paths.map(k=>[k,metric(score,{strengths,weaknesses})]))};
+  initializeCurrentCalibrationAudit(c,true,true);captureCalibrationCall(c,1);applyCalibrationReconciledEvidence(c);
+  return getCalibrationParentResults(c)["scores.overallProduction"];
+ };
+ const down=fixture(93,71,[],[material]);assert.equal(down.discrepancy,"DIRECTION_SUPPORTED");assert.ok(down.delta<0);
+ const up=fixture(71,93,[strength],[]);assert.equal(up.discrepancy,"DIRECTION_SUPPORTED");assert.ok(up.delta>0);
+});
+
+test("Folk is not silently scored by Country, alternate corridors remain descriptive",()=>{
+ const f=phase1eFixture();
+ f.c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_VERSION;
+ const folk={genre:"Folk / Singer-Songwriter",subgenre:"Traditional Folk"};
+ f.c.technicalReferenceSelection=selectTechnicalReference(folk,null);
+ assert.equal(f.c.technicalReferenceSelection.family,"FOLK_ACOUSTIC");
+ f.c.measuredScoringCandidate=buildMeasuredCandidate(folk,f.packet.measurements,f.file.size,true,null,"measured-scoring-v2");
+ assert.equal(finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage),true);
+ const findings=buildTechnicalAuthorityFindings(f.c);
+ assert.equal(findings.source,"BOUND_WORKER_MEASUREMENTS");
+ assert.equal(f.c.measuredScores.metrics.spectralMatch.rawMeasuredTier,null);
+ assert.equal(findings.alternativeComparisons.length,2);
+ assert.ok(findings.alternativeComparisons.every(a=>a.scoringImpact==="NONE"&&a.bandComparisons.length===7));
 });

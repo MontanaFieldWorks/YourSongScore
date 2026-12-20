@@ -3662,6 +3662,25 @@ export function isValidSonicLensSavedMasterEq(value:unknown):value is SonicLensS
 }
 
 
+/** Local spectral prominence on the averaged 96-band display. Not a resonance
+ * duration, isolated source, EQ correction or quality threshold. Null gaps stay gaps. */
+export function describeLocalSpectralProminence(profile:unknown,geometry:{sampleRate:number;channelCount:number;sampleCount:number}):string|null {
+ if(!isValidSonicLensSavedMasterEq(profile)||profile.sampleRateHz!==geometry.sampleRate||
+    profile.channels!==geometry.channelCount||profile.inputSamplesPerChannel!==geometry.sampleCount)return null;
+ const peaks:{center:number;delta:number}[]=[];
+ for(let i=2;i<profile.bands.length-2;i++){
+  const b=profile.bands[i],neighbors=[profile.bands[i-2],profile.bands[i-1],profile.bands[i+1],profile.bands[i+2]];
+  if(b.dbfsPerHz===null||b.bins===0||neighbors.some(n=>n.dbfsPerHz===null||n.bins===0))continue;
+  const nearby=neighbors.map(n=>n.dbfsPerHz!);
+  if(b.dbfsPerHz<Math.max(...nearby))continue;
+  const delta=b.dbfsPerHz-nearby.reduce((a,v)=>a+v,0)/4;
+  if(delta>0)peaks.push({center:b.centerHz,delta});
+ }
+ peaks.sort((a,b)=>b.delta-a.delta);
+ return (peaks.length?"Largest sampled local spectral prominences: "+peaks.slice(0,3).map(p=>p.center.toFixed(0)+" Hz, "+p.delta.toFixed(1)+" dB relative to adjacent log-band density").join("; ")+".":"No measurable local maxima with populated neighboring bands.")+
+ " Averaged spectrum only; persistence, audibility, resonance defect and EQ correction are not established.";
+}
+
 /**
  * Display-only link from a validated saved SonicLens master spectrum to the
  * existing Engineering Studio correction sliders. A measured dBFS/Hz spectrum

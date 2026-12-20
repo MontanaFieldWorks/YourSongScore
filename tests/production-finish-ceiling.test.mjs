@@ -24,8 +24,11 @@ test("streaming completion documentation describes the implemented heuristic and
   const explanation = readFileSync(new URL("../src/components/WhatItDoesPage.tsx", import.meta.url), "utf8");
   const summary = readFileSync(new URL("../src/components/CritiqueSummary.tsx", import.meta.url), "utf8");
 
-  assert.match(report, /const baseSkipProb = overallProductionVal===null\|\|commercialReadinessVal===null\?null:Math\.min\(85, Math\.max\(0, 91 - Math\.round\(\(commercialReadinessVal \* 0\.70\) \+ \(overallProductionVal \* 0\.20\)\) \+ liveSkipModifier\)\);/);
-  assert.match(report, /const completionRate = baseSkipProb===null\?null:Math\.min\(100, Math\.max\(15, 100 - baseSkipProb\)\);/);
+  const trace=readFileSync(new URL("../src/lib/sourceVerificationDiagnostics.ts",import.meta.url),"utf8");
+  assert.match(report, /computeStreamingReadinessTrace\(critique,echoNestData,getVerifiedProductionFinishCeiling\(critique\)\)/);
+  assert.match(trace, /Math\.min\(85,Math\.max\(0,91-Math\.round\(engagement\*\.70\+production\*\.20\)\+modifier\)\)/);
+  assert.match(trace, /Math\.min\(100,Math\.max\(15,100-skip\)\)/);
+  assert.match(summary, /categoryScores\.estimatedCompletionRate/);
   assert.match(explanation, /not observed listener behavior or a calibrated probability/);
   assert.match(explanation, /completion proxy between 15 and 100/);
   assert.match(summary, /Completion Proxy/);

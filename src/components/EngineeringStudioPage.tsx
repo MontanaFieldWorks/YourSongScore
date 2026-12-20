@@ -837,7 +837,7 @@ const generateHarmonicNodes = () => {
                     <p className="text-white text-[15px] md:text-[16px] leading-[1.6] mt-2">
                       {hsrMeasuredDescription}
                     </p>
-                    <p className="text-slate-400 text-[12px] font-bold mt-5">Contextual report commentary and conditional listening guidance</p>
+                    <p className="text-slate-400 text-[12px] font-bold mt-5">{critique?.technicalAuthorityFindings?"Auralis report facts and conditional listening guidance":"Contextual report commentary and conditional listening guidance"}</p>
                     <p className="text-white text-[15px] md:text-[16px] leading-[1.6] font-semibold mt-2">
                       {hsrDescription}
                     </p>

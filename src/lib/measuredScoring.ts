@@ -3,7 +3,7 @@ import { GENRE_MAP } from "../data/musicData.ts";
 import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METHODS } from "../data/auralisReferenceV1.ts";
 import type { ReferenceRecord } from "../data/auralisReferenceV1.ts";
 import { validateAuralisNarrativeMeasurements } from "./mudPreventionDiagnostic.ts";
-import { checkMetricEvidence } from "./scoringCalibration.ts";
+import { checkMetricEvidence, usesTechnicalAuthority, TECHNICAL_AUTHORITY_VERSION } from "./scoringCalibration.ts";
 
 export const MEASURED_SCORING_VERSION = "measured-scoring-v1" as const;
 export const MEASURED_SCORING_V2 = "measured-scoring-v2" as const;
@@ -27,6 +27,16 @@ export function resolveMeasuredFamily(vibe:unknown):ReferenceFamily|null {
      !GENRE_MAP[v.genre].includes(v.subgenre))return null;
   // Latin, Jazz, Blues, Classical and World Music do not have approved corridors.
   return Object.prototype.hasOwnProperty.call(families,v.genre)?families[v.genre]:null;
+}
+export type TechnicalReferenceSelection={detected:{genre:string;subgenre:string}|null;selected:{genre:string;subgenre:string}|null;source:"DETECTED"|"USER";family:ReferenceFamily|null};
+function validatedGenrePair(v:unknown):{genre:string;subgenre:string}|null {
+ const x=v as any;
+ return typeof x?.genre==="string"&&typeof x?.subgenre==="string"&&Object.prototype.hasOwnProperty.call(GENRE_MAP,x.genre)&&GENRE_MAP[x.genre].includes(x.subgenre)?{genre:x.genre,subgenre:x.subgenre}:null;
+}
+export function selectTechnicalReference(detected:unknown,manual:unknown):TechnicalReferenceSelection {
+ const original=validatedGenrePair(detected),selected=validatedGenrePair(manual);
+ const pair=selected??original;
+ return {detected:original,selected:pair,source:selected?"USER":"DETECTED",family:resolveMeasuredFamily(pair)};
 }
 export type MeasuredTier=93|90|88|85|79|71|58;
 const tiers:readonly MeasuredTier[]=[93,90,88,85,79,71,58];
@@ -357,12 +367,16 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
   // N2: retain the existing MP3 lineage contract. Any future verified MP3
   // source format must be reviewed explicitly; do not silently loosen identity.
   // Server-observed frame rate is informational; it is not a PCM identity gate.
-  const candidate=bound?buildMeasuredCandidate(c.vibe,m,file!.size,true,server?.mp3FrameHeaderSampleRateHz,version):null;
-  const accepted=!!(candidate&&server?.version===version&&server.referenceVersion===AURALIS_REFERENCE_VERSION&&
+  const technical=usesTechnicalAuthority(c);
+  const selection=technical?c.technicalReferenceSelection:null;
+  const validSelection=technical&&selection&&JSON.stringify(selectTechnicalReference(selection.detected,selection.source==="USER"?selection.selected:null))===JSON.stringify(selection);
+  const referenceVibe=technical?(validSelection?selection.selected:null):c.vibe;
+  const candidate=bound?buildMeasuredCandidate(referenceVibe,m,file!.size,true,server?.mp3FrameHeaderSampleRateHz,version):null;
+  const accepted=!!(candidate&&(!technical||validSelection)&&server?.version===version&&server.referenceVersion===AURALIS_REFERENCE_VERSION&&
     JSON.stringify(candidate)===JSON.stringify(server));
   const reason=accepted?candidate!.reason:server?.referenceVersion!==AURALIS_REFERENCE_VERSION?"REFERENCE_VERSION_OR_SERVER_POLICY_UNAVAILABLE":
     bound?"SERVER_BROWSER_OR_GENRE_MISMATCH":server?.formatEligible?"VERIFIED_LOCAL_PACKET_UNAVAILABLE":"UNSUPPORTED_OR_UNBOUND_MP3";
-  const family=resolveMeasuredFamily(c.vibe), n=AURALIS_REFERENCE_V1.filter(r=>r.family===family).length;
+  const family=resolveMeasuredFamily(referenceVibe), n=AURALIS_REFERENCE_V1.filter(r=>r.family===family).length;
   const audit={} as Record<MetricKey,MeasuredMetricAudit>;
   for(const key of Object.keys(paths) as MetricKey[]){
     const path=paths[key],node=at(c,path),row=c.calibrationAudit.metrics?.[path],call=key==="transientPunch"?3:1;
@@ -383,8 +397,13 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
         !available?{authority:"UNAVAILABLE",final:null,reason:"ASSESSMENT_UNAVAILABLE",status:"UNAVAILABLE",audibleWeaknessCorroborated:false,conflict:false}:
         reconcileMeasuredAuthority(key,result?.score??null,listeningAvailable?prior:null,listeningAvailable?row.assessmentStatus:null,node.acceptedWeaknesses);
       if(decision.authority==="LISTENING_ONLY")decision.reason=reason==="REFERENCE_COMPARISON"?"METRIC_OR_CORRIDOR_UNAVAILABLE":reason;
+      if(technical&&node?.technicalListeningConflict&&decision.final!==null){
+        if(decision.authority!=="LISTENING_PRESERVED")decision.status="LIMITED_EVIDENCE";
+        decision.conflict=true;
+        decision.reason+="; UNRESOLVED_MAIN_LISTENING_CONCERN";
+      }
       const measuredCommentary=result&&family?describeV2(key,result,referenceResult,family,n,decision,listeningAvailable?prior:null):null;
-      const originalCommentary=typeof node?.commentary==="string"?node.commentary:"";
+      const originalCommentary=technical?(row?.originalCommentary??""):(typeof node?.commentary==="string"?node.commentary:"");
       audit[key]={path,authority:decision.authority,reason:decision.reason,rawMeasuredTier:result?.score??null,finalContribution:decision.final,
         result,referenceResult,geminiTier:typeof row?.originalTier==="string"?row.originalTier:null,geminiMappedScore:mapped,
         geminiEvidenceScore:prior,geminiEvidenceStatus:typeof row?.assessmentStatus==="string"?row.assessmentStatus:null,
@@ -397,7 +416,10 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
       node.measuredReferenceFamily=result?family:null;
       node.score=decision.final;
       node.calibrationAssessmentStatus=decision.status;row.assessmentStatus=decision.status;
-      node.commentary=measuredCommentary?measuredCommentary+" Evidence-reviewed listening: "+originalCommentary:
+      node.commentary=technical?(measuredCommentary??(decision.final===null?"No confirmed spectral/dynamics listening or reference assessment is available.":"Evidence-reviewed listening assessment; measured reference unavailable."))+
+        (node.technicalListeningConflict?" Main-pass listening concern remains unresolved.":"")+
+        ([...(node.acceptedStrengths??[]),...(node.acceptedWeaknesses??[])].length?" Accepted listening observations: "+[...(node.acceptedStrengths??[]),...(node.acceptedWeaknesses??[])].map((e:any)=>e.location+": "+e.observation).join("; "):""):
+        measuredCommentary?measuredCommentary+" Evidence-reviewed listening: "+originalCommentary:
         decision.authority==="LISTENING_ONLY"?"Listening estimate ("+decision.reason+"); evidence-reviewed contribution "+decision.final+". "+originalCommentary:
           "Listening assessment unavailable; no numeric fallback contribution.";
       row.contribution=decision.final;
@@ -438,4 +460,78 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
     crestDiagnostic:accepted?candidate!.results.crestDiagnostic:null,loudness:accepted?candidate!.loudness:null,
     identity:accepted?"BROWSER_PCM_AND_SERVER_ENCODED_BINDING":"UNAVAILABLE"} satisfies MeasuredScoringReport;
   return true;
+}
+
+
+// Versioned, score-inert technical facts. Only a fresh finalized bound measurement may
+// create these fields; a display-only spectrum never becomes a score credential.
+export type TechnicalAuthorityFindings={
+ version:typeof TECHNICAL_AUTHORITY_VERSION; identity:MeasuredScoringReport["identity"];
+ source:"BOUND_WORKER_MEASUREMENTS"|"UNAVAILABLE"; spectral:string; lowEnd:string; midrange:string; highEnd:string;
+ dynamics:string; trajectory:string; stereo:string; localSpectrum:string;
+ localizedDepartures:{band:string;share:number;median:number;q95:number;z:number;aboveQ95:boolean;belowQ05:boolean}[];
+ alternativeComparisons:{family:ReferenceFamily;referenceCount:number;distance:number;rawTier:MeasuredTier;scoringImpact:"NONE";bandComparisons:{band:string;share:number;median:number;q05:number;q95:number;z:number}[]}[];
+ listeningContext?:{frequencyBalance:unknown;stereoField:unknown;dominanceIssues:unknown};
+};
+export function buildTechnicalAuthorityFindings(c:any,localSpectrum:string|null=null):TechnicalAuthorityFindings|null {
+ if(!usesTechnicalAuthority(c)||!c.measuredScores)return null;
+ const identity=c.measuredScores.identity==="BROWSER_PCM_AND_SERVER_ENCODED_BINDING"?"BROWSER_PCM_AND_SERVER_ENCODED_BINDING":"UNAVAILABLE";
+ const m=identity==="BROWSER_PCM_AND_SERVER_ENCODED_BINDING"?validateAuralisNarrativeMeasurements(c.auralisNarrativeMeasurements):null;
+ const shares=m?.bandPowerSharePct;
+ const v=(x:number|null|undefined,unit:string)=>finite(x)?x.toFixed(2)+" "+unit:"unavailable";
+ const group=(indices:number[])=>shares?indices.map(i=>bandLabels[i]+": "+shares[i].toFixed(2)+"%").join("; ")+" of represented 20–20,000 Hz power.":"Measured band shares unavailable.";
+ const family=c.measuredScores.family as ReferenceFamily|null;
+ const result=c.measuredScores.metrics?.spectralMatch?.result as MetricResult|null;
+ const localizedDepartures=m&&result?.bandShares&&result.bandCorridors&&result.bandZ?result.bandShares.map((share,i)=>({
+   band:bandLabels[i],share,median:result.bandCorridors![i].median,q95:result.bandCorridors![i].q95,z:result.bandZ![i],
+   aboveQ95:share>result.bandCorridors![i].q95,belowQ05:share<result.bandCorridors![i].q05
+ })): [];
+ const altFamilies:ReferenceFamily[]=family==="FOLK_ACOUSTIC"?["COUNTRY","ROCK"]:family==="COUNTRY"?["ROCK"]:[];
+ const alternativeComparisons:TechnicalAuthorityFindings["alternativeComparisons"]=[];
+ if(shares)for(const f of altFamilies){
+   const model=buildReferenceModel(AURALIS_REFERENCE_V1.filter(r=>r.family===f));
+   const d=model?spectralDistance(shares,model.bands):null;
+   const r=d&&model?scoreDistance(d.distance,model.distance):null;
+   if(r&&model&&d)alternativeComparisons.push({family:f,referenceCount:model.referenceCount,distance:r.value,rawTier:r.score,scoringImpact:"NONE",bandComparisons:shares.map((share,i)=>({band:bandLabels[i],share,median:model.bands[i].median,q05:model.bands[i].q05,q95:model.bands[i].q95,z:d.z[i]}))});
+ }
+ const stereo=m&&c.auralisEngineering?.metrics?.stereoObservations;
+ const validStereo=Array.isArray(stereo)&&stereo.length===2&&stereo.every((b:any,i:number)=>b?.label===(i===0?"20–60 Hz":"60–250 Hz")&&[b.totalFrames,b.validFrames,b.negativeFrames,b.cancellationFrames].every(n=>Number.isSafeInteger(n)&&n>=0)&&b.negativeFrames<=b.validFrames&&b.validFrames+b.cancellationFrames<=b.totalFrames);
+ const stereoText=validStereo?stereo.map((b:any)=>b.label+": "+b.validFrames+" normalized stereo frames, "+b.negativeFrames+" negative correlation frames, "+b.cancellationFrames+" complete cancellation frames of "+b.totalFrames+" measured frames"+(finite(b.minMonoChangeDb)?"; minimum measured mono change "+b.minMonoChangeDb.toFixed(2)+" dB":"")+(finite(b.maxAbsAsymmetryDb)?"; maximum absolute L/R imbalance "+b.maxAbsAsymmetryDb.toFixed(2)+" dB":"")).join("; ")+". Dependent stereo measurements, not a verdict about width or defect.":m?.channelCount===1?"Mono recording; stereo fold-down not applicable.":"Validated low-band stereo observations unavailable.";
+ const departures=localizedDepartures.filter(b=>b.aboveQ95||b.belowQ05).map(b=>b.band+" "+(b.aboveQ95?"above the 95th":"below the 5th")+" reference percentile ("+b.share.toFixed(2)+"% vs median "+b.median.toFixed(2)+"%)");
+ return {version:TECHNICAL_AUTHORITY_VERSION,identity,source:m?"BOUND_WORKER_MEASUREMENTS":"UNAVAILABLE",
+   spectral:group([0,1,2,3,4,5,6])+(departures.length?" Localized reference departures: "+departures.join("; ")+".":"")+" Relative shares and percentile observations do not establish audible defects.",
+   lowEnd:group([0,1,2])+" Source separation not established by mix measurements.",
+   midrange:group([2,3,4])+" Masking and audible harshness require listening corroboration.",
+   highEnd:group([4,5,6])+" Not isolated vocal-consonant evidence.",
+   dynamics:"Gated LRA "+v(m?.loudnessRangeLu,"LU")+"; integrated loudness "+v(m?.integratedLufs,"LUFS")+"; sample peak "+v(m?.samplePeakDbfs,"dBFS")+" (not true peak); crest factor "+v(m?.crestFactorDb,"dB")+"; PLR "+v(finite(m?.samplePeakDbfs)&&finite(m?.integratedLufs)?m!.samplePeakDbfs!-m!.integratedLufs!:null,"dB")+". Not a perceptual quality verdict.",
+   trajectory:"Peak 3-second programme window centre "+v(m?.peakTimeSec,"s")+"; peak "+v(m?.peakLufs,"LUFS")+"; opening-to-peak rise "+v(m?.openingRiseLu,"LU")+". Not evidence of artistic climax or payoff.",
+   stereo:stereoText,localSpectrum:m&&localSpectrum?localSpectrum:"Detailed local spectrum unavailable or not linked to the fresh analysis.",
+   localizedDepartures,alternativeComparisons};
+}
+
+// Fresh reports only: move full-mix factual engineering prose to deterministic
+// authority. Retain previous listening narrative as provenance, not as fact.
+export function applyTechnicalAuthorityNarratives(c:any,f:TechnicalAuthorityFindings) {
+ if(!usesTechnicalAuthority(c)||!c.mixQuality)return;
+ f.listeningContext={frequencyBalance:c.mixQuality.frequencyBalance,stereoField:c.mixQuality.stereoField,dominanceIssues:c.mixQuality.dominanceIssues};
+ c.mixQuality.frequencyBalance={lowEnd:f.lowEnd,midrange:f.midrange,highEnd:f.highEnd};
+ c.mixQuality.stereoField=f.stereo;
+ const alternate=f.alternativeComparisons.map(a=>a.family+" shadow comparison only (no scoring impact): "+a.bandComparisons.map(b=>b.band+" "+b.share.toFixed(2)+"% vs median "+b.median.toFixed(2)+"%").join("; ")).join(". ");
+ c.mixQuality.dominanceIssues=f.spectral+" "+f.localSpectrum+(alternate?" "+alternate+".":"");
+ const facts:Record<string,string>={
+  "subMetricsCall1.midrangeSpacing":f.midrange,
+  "subMetricsCall1.lowEndDivision":f.lowEnd,
+  "subMetricsCall1.stereoWidth":f.stereo,
+  "subMetricsCall1.sibilanceShaving":f.highEnd,
+  "subMetricsCall3.instrumentalStagingSubs.instrumentalWarmth":f.midrange,
+  "subMetricsCall2.acousticTension.dynamicModulation":f.dynamics,
+  "subMetricsCall2.acousticTension.climaxTrajectory":f.trajectory
+ };
+ for(const [path,fact] of Object.entries(facts)){
+  const m=at(c,path);
+  if(!m||m.applicable===false||m.scoringStatus==="DIAGNOSTIC_ONLY")continue;
+  m.technicalFact=fact;
+  const accepted=[...(m.acceptedStrengths??[]),...(m.acceptedWeaknesses??[])].map((e:any)=>e.location+": "+e.observation);
+  m.commentary="Auralis: "+fact+" Listening assessment: "+(accepted.length?accepted.join("; "):"No corroborated specific listening finding retained.")+(m.technicalListeningConflict?" Main-pass concern unresolved.":"");
+ }
 }
