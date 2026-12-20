@@ -29,6 +29,8 @@ test("streaming completion documentation describes the implemented heuristic and
   assert.match(trace, /Math\.min\(85,Math\.max\(0,91-Math\.round\(engagement\*\.70\+production\*\.20\)\+modifier\)\)/);
   assert.match(trace, /Math\.min\(100,Math\.max\(15,100-skip\)\)/);
   assert.match(summary, /categoryScores\.estimatedCompletionRate/);
+  assert.match(report, /const streamingScore = realCategoryScores.streamingReadiness;/);
+  assert.match(summary, /categoryScores\.streamingReadiness/);
   assert.match(explanation, /not observed listener behavior or a calibrated probability/);
   assert.match(explanation, /completion proxy between 15 and 100/);
   assert.match(summary, /Completion Proxy/);

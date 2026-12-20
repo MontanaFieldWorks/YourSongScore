@@ -573,8 +573,8 @@ export function getStreamingReadinessLineageRows(
   const group = "Streaming Readiness Lineage";
   add(group, "Original input Engagement Power", n(scores?.commercialReadiness));
   add(group, "Original input Production Index", n(scores?.overallProduction));
-  add(group, "Effective input Engagement Power (default 75 if missing)", commercial);
-  add(group, "Effective input Production Index (default 75 if missing)", traceProduction);
+  add(group, usesEvidenceCalibration(critique)?"Effective input Engagement Power (evidence policy; unavailable if withheld)":"Effective input Engagement Power (default 75 if missing)", commercial);
+  add(group, usesEvidenceCalibration(critique)?"Effective input Production Index (evidence policy; unavailable if withheld)":"Effective input Production Index (default 75 if missing)", traceProduction);
   add(group, "Estimated skip modifier (LUFS / negative stereo correlation)", skipModifier);
   add(group, "Estimated skip probability", skip);
   add(group, "Estimated completion rate", completion);

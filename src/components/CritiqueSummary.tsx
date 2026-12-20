@@ -412,7 +412,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1 min-h-0">
                 <div className="bg-black/40 border border-white/5 rounded-xl px-3 py-1.5 flex flex-col justify-between h-full min-h-0">
-                  <span className="text-[8.5px] font-mono font-bold tracking-wider text-slate-500 uppercase leading-none truncate">PREDICTED SKIP RATE (SR)</span>
+                  <span className="text-[8.5px] font-mono font-bold tracking-wider text-slate-500 uppercase leading-none truncate">ESTIMATED SKIP PROXY (SR)</span>
                   <div className="flex items-baseline gap-1.5 border-b border-emerald-500/30 pb-0.5 my-0.5">
                     <span className="text-base md:text-lg font-mono font-black text-white leading-none">{skipRate===null?"—":skipRate+"%"}</span>
                     <span className="text-[9px] font-mono font-black text-emerald-400 tracking-wider">
@@ -425,7 +425,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
                 </div>
 
                 <div className="bg-black/40 border border-white/5 rounded-xl px-3 py-1.5 flex flex-col justify-between h-full min-h-0">
-                  <span className="text-[8.5px] font-mono font-bold tracking-wider text-slate-500 uppercase leading-none truncate">PREDICTED COMPLETION (CR)</span>
+                  <span className="text-[8.5px] font-mono font-bold tracking-wider text-slate-500 uppercase leading-none truncate">ESTIMATED COMPLETION PROXY (CR)</span>
                   <div className="flex items-baseline gap-1.5 border-b border-cyan-500/30 pb-0.5 my-0.5">
                     <span className="text-base md:text-lg font-mono font-black text-white leading-none">{completionRate===null?"—":completionRate+"%"}</span>
                     <span className="text-[9px] font-mono font-black text-cyan-400 tracking-wider">

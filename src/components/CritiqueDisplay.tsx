@@ -1461,11 +1461,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const [expandedCategory, setExpandedCategory] = useState<"streaming" | "sonic" | "compositional" | "compositionaldepth" | null>(null);
 
   // Dynamic Category Scores for Sidebar and Mobile Tabs
-  const streamingScore = usesEvidenceCalibration(critique)?weightedAvailableReportScore([[getCalibrationReportScore(critique,"scores.commercialReadiness"),50],[getCalibrationReportScore(critique,"scores.overallProduction"),30],[getCalibrationReportScore(critique,"mixQuality.score"),20]]):Math.round(
-    (critique?.scores?.commercialReadiness ?? 75) * 0.5 +
-    (critique?.scores?.overallProduction ?? 75) * 0.3 +
-    (critique?.mixQuality?.score ?? 75) * 0.2
-  );
+  const streamingScore = realCategoryScores.streamingReadiness;
   const sonicScore = usesEvidenceCalibration(critique)?weightedAvailableReportScore([[getCalibrationReportScore(critique,"scores.overallProduction"),60],[getCalibrationReportScore(critique,"mixQuality.score"),40]]):Math.round(
     (critique?.scores?.overallProduction ?? 75) * 0.6 +
     (critique?.mixQuality?.score ?? 75) * 0.4
