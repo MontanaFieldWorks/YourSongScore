@@ -3,7 +3,7 @@ import { GENRE_MAP } from "../data/musicData.ts";
 import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METHODS } from "../data/auralisReferenceV1.ts";
 import type { ReferenceRecord } from "../data/auralisReferenceV1.ts";
 import { validateAuralisNarrativeMeasurements } from "./mudPreventionDiagnostic.ts";
-import { checkMetricEvidence, usesTechnicalAuthority, TECHNICAL_AUTHORITY_VERSION } from "./scoringCalibration.ts";
+import { checkMetricEvidence, usesTechnicalAuthority, TECHNICAL_AUTHORITY_VERSION, describeTechnicalMainConcerns } from "./scoringCalibration.ts";
 
 export const MEASURED_SCORING_VERSION = "measured-scoring-v1" as const;
 export const MEASURED_SCORING_V2 = "measured-scoring-v2" as const;
@@ -37,6 +37,15 @@ export function selectTechnicalReference(detected:unknown,manual:unknown):Techni
  const original=validatedGenrePair(detected),selected=validatedGenrePair(manual);
  const pair=selected??original;
  return {detected:original,selected:pair,source:selected?"USER":"DETECTED",family:resolveMeasuredFamily(pair)};
+}
+export function describeTechnicalReferenceSelection(c:any):string|null {
+ if(!usesTechnicalAuthority(c)||c.technicalReferenceSelection?.source!=="USER")return null;
+ const selection=c.technicalReferenceSelection as TechnicalReferenceSelection;
+ const pair=validatedGenrePair(selection.selected);
+ if(!pair||resolveMeasuredFamily(pair)!==selection.family)return null;
+ const family=selection.family;
+ return "Reference family selected by user: "+(family??"no approved family")+" ("+pair.genre+" / "+pair.subgenre+"). "+
+  (family&&AURALIS_REFERENCE_V1.some(r=>r.family===family)?"This is the requested comparison family, not a detected genre or quality verdict.":"No approved measured scoring corridor for this selection.");
 }
 export type MeasuredTier=93|90|88|85|79|71|58;
 const tiers:readonly MeasuredTier[]=[93,90,88,85,79,71,58];
@@ -417,7 +426,7 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
       node.score=decision.final;
       node.calibrationAssessmentStatus=decision.status;row.assessmentStatus=decision.status;
       node.commentary=technical?(measuredCommentary??(decision.final===null?"No confirmed spectral/dynamics listening or reference assessment is available.":"Evidence-reviewed listening assessment; measured reference unavailable."))+
-        (node.technicalListeningConflict?" Main-pass listening concern remains unresolved.":"")+
+        (node.technicalListeningConflict?" Main-pass listening concern remains unresolved.":"")+(describeTechnicalMainConcerns(c,path)?" "+describeTechnicalMainConcerns(c,path):"")+
         ([...(node.acceptedStrengths??[]),...(node.acceptedWeaknesses??[])].length?" Accepted listening observations: "+[...(node.acceptedStrengths??[]),...(node.acceptedWeaknesses??[])].map((e:any)=>e.location+": "+e.observation).join("; "):""):
         measuredCommentary?measuredCommentary+" Evidence-reviewed listening: "+originalCommentary:
         decision.authority==="LISTENING_ONLY"?"Listening estimate ("+decision.reason+"); evidence-reviewed contribution "+decision.final+". "+originalCommentary:
@@ -532,6 +541,6 @@ export function applyTechnicalAuthorityNarratives(c:any,f:TechnicalAuthorityFind
   if(!m||m.applicable===false||m.scoringStatus==="DIAGNOSTIC_ONLY")continue;
   m.technicalFact=fact;
   const accepted=[...(m.acceptedStrengths??[]),...(m.acceptedWeaknesses??[])].map((e:any)=>e.location+": "+e.observation);
-  m.commentary="Auralis: "+fact+" Listening assessment: "+(accepted.length?accepted.join("; "):"No corroborated specific listening finding retained.")+(m.technicalListeningConflict?" Main-pass concern unresolved.":"");
+  m.commentary="Auralis: "+fact+" Listening assessment: "+(accepted.length?accepted.join("; "):"No corroborated specific listening finding retained.")+(m.technicalListeningConflict?" Main-pass concern unresolved.":"")+(describeTechnicalMainConcerns(c,path)?" "+describeTechnicalMainConcerns(c,path):"");
  }
 }

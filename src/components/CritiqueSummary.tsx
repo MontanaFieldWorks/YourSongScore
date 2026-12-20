@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { getGenreLoudnessBucket, getEchoNestTier, computeEchoNestScorecard, computeCategoryScores } from "./CritiqueDisplay";
 import { CritiqueData, TrackInfo } from "../types";
+import { describeTechnicalReferenceSelection } from "../lib/measuredScoring";
 import { selectAuralisHybridInputs } from "../lib/mudPreventionDiagnostic";
 
 interface CritiqueSummaryProps {
@@ -367,6 +368,8 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
             </div>
           </div>
           
+          {describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-2">{describeTechnicalReferenceSelection(critique)}</p>}
+
           {/* MODULE 1: 30s Skip & Playout Simulator */}
           <div className="flex gap-4 items-stretch group/mod">
             <div className="w-8 flex-shrink-0 flex items-start justify-center pt-2 select-none">

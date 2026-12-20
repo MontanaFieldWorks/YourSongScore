@@ -5,7 +5,7 @@ import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
-import { describeEncodingDisclosure } from "../lib/measuredScoring";
+import { describeEncodingDisclosure, describeTechnicalReferenceSelection } from "../lib/measuredScoring";
 import { isMeasuredScoringPolicy, getMeasuredCompositeShares, getMeasuredParentChanges, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows, computeStreamingReadinessTrace } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
@@ -1815,6 +1815,12 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     if(isListeningCalibrationV1(critique))wsCalibration.addRow({path:"Calibration policy",changes:"listening-calibration-v1; provisional estimates contribute their original numeric value, without automatic upward inflation."});
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
+    if(critique.calibrationAudit?.technicalAuthorityVersion==="auralis-technical-authority-v1"){
+      const audit=critique.calibrationAudit;
+      wsCalibration.addRow({path:"Main listening findings validation",changes:audit.mainFindingsStatus??"NOT_CAPTURED",assessmentStatus:audit.mainFindingsInvalidReason??""});
+      for(const row of Object.values(audit.metrics))if(row.mainConcernReviews?.length)
+        wsCalibration.addRow({path:"Main listening concern review: "+row.path,changes:JSON.stringify(row.mainConcernReviews)}).alignment={wrapText:true,vertical:"top"};
+    }
     if(isMeasuredScoringPolicy(critique)&&critique.measuredScores){
       const m=critique.measuredScores;
       if(critique.technicalAuthorityFindings){
@@ -6047,6 +6053,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
 
         {/* Combined Interactive Category Selectors & Main Scoreboard Grid */}
       <div className="flex flex-col gap-4 mt-4 mb-[-9px]" id="kpi-category-selectors">
+        {describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-1">{describeTechnicalReferenceSelection(critique)}</p>}
 
         {/* MOBILE HORIZONTAL TABS */}
         <div className="md:hidden flex flex-row gap-2 overflow-x-auto pb-2 mb-2 w-full no-scrollbar" id="critique-mobile-tabs">
