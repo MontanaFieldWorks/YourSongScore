@@ -1417,6 +1417,32 @@ test("B2 v2 located event evidence and positive 85-level evidence; v1 evidence t
  c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_V1;assert.equal(usesTechnicalAuthority(c),true);assert.equal(usesTechnicalAuthorityV2(c),false);
  c.calibrationAudit.technicalAuthorityVersion="auralis-technical-authority-v99";assert.equal(usesTechnicalAuthority(c),false);
 });
+test("B2 M1 rejects equivalent whole-track locations only for v2 event strengths",()=>{
+ const episodic="subMetricsCall3.compositionFlowSubs.hookPlacement";
+ const sustained="subMetricsCall1.spectralMatch";
+ for(const location of [
+  "entire track","the entire song","the whole recording","across the entire track",
+  "over the whole song","throughout the entire recording","throughout the track",
+  "throughout","across all sections","over the track","song-wide","track-wide",
+  "  Across   THE entire song.  "
+ ]){
+  const m=metric(85,{strengths:[{...strength,location}]});
+  const v2=evaluateListeningCalibration(m,()=>true,episodic);
+  assert.equal(v2.status,"LIMITED_EVIDENCE",location);
+  assert.equal(v2.funnel.strengths.counts.LOCATION,1,location);
+  assert.equal(v2.proposedScore,85,location);
+  assert.equal(evaluateListeningCalibration(m).status,"SUPPORTED",location+" v1");
+  assert.equal(evaluateListeningCalibration(m,()=>true,sustained).status,"SUPPORTED",location+" sustained");
+ }
+ for(const location of [
+  "throughout the second chorus","across the entire first verse","over the last 16 bars",
+  "the whole bridge","00:42–00:58","across the whole song, especially the final chorus"
+ ]){
+  const result=evaluateListeningCalibration(metric(85,{strengths:[{...strength,location}]}),()=>true,episodic);
+  assert.equal(result.status,"SUPPORTED",location);
+  assert.equal(result.funnel.strengths.counts.LOCATION,0,location);
+ }
+});
 test("original technical listening prose remains visible with empty structured findings, not promoted to fact",()=>{
  const c={mixQuality:{score:85,dominanceIssues:"Boxy low mids and masking in the chorus."},mainFindingsJson:"[]"};
  initializeCurrentCalibrationAudit(c,true,true);captureTechnicalMainFindings(c);

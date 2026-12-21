@@ -377,9 +377,12 @@ export function evaluateCalibrationV2(metric:any,eligible:(e:Evidence)=>boolean=
 // Historical V2 retains its original evaluator and reporting semantics.
 // Whole-track observations may establish sustained control, not a located event.
 const episodicPaths=/\.(?:hookPlacement|sectionalContrast|structuralBuild|melodicTension|dynamicModulation|climaxTrajectory|intervalMemory|dynamicVariety)$/;
-const broadScope=/^(?:entire (?:track|song|recording)|whole (?:track|song|recording)|song-wide|track-wide|throughout(?: the (?:track|song|recording))?|all sections)$/i;
+// Match complete broad-scope phrases only; do not reject a real section or time
+// merely because it contains words such as "throughout" or "entire".
+const broadScope=/^(?:(?:(?:across|over|throughout) )?(?:the )?(?:(?:entire|whole) (?:track|song|recording)|all sections)|(?:across|over|throughout) (?:the )?(?:track|song|recording)|throughout|song-wide|track-wide)$/i;
+const isBroadScope=(location:string)=>broadScope.test(location.trim().replace(/\s+/g," ").replace(/\.$/,""));
 export function evaluateListeningCalibration(metric:any,eligible:(e:Evidence)=>boolean=()=>true,technicalPath?:string){
-  const st=funnelPart(metric?.strengths,false,eligible,technicalPath&&episodicPaths.test(technicalPath)?e=>!broadScope.test(e.location.trim()):undefined),wk=funnelPart(metric?.weaknesses,true,eligible);
+  const st=funnelPart(metric?.strengths,false,eligible,technicalPath&&episodicPaths.test(technicalPath)?e=>!isBroadScope(e.location):undefined),wk=funnelPart(metric?.weaknesses,true,eligible);
   const funnel:EvidenceFunnel={strengths:st.part,weaknesses:wk.part};
   const original=numeric(metric?.score);
   const result=checkMetricEvidence({...metric,strengths:st.accepted,weaknesses:wk.accepted},()=>true,true);

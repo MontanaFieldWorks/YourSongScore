@@ -3587,7 +3587,7 @@ export default function App() {
                           <select className="bg-[#12141A] border border-white/10 rounded-xl p-2" value={directTechnicalReference} disabled={loading} onChange={e=>setDirectTechnicalReference(e.target.value)}>
                             <option value="AUTO">Automatic — detected family</option><option value="ROCK">Rock — approved reference family</option><option value="COUNTRY">Country — approved reference family</option>
                           </select>
-                          <span>Selection changes only the reference comparison, not artistic genre. Unsupported automatic families remain unscored.</span>
+                          <span>Selection sets the reference family used for measured Spectral Match, Dynamic Variety and Transient Punch when eligible; it does not change detected artistic genre. Unsupported automatic families remain unscored.</span>
                         </label>
                       )}
                       {selectedFile && (
