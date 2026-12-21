@@ -2,7 +2,7 @@
  * Read-only diagnostic rows for source-presence investigations.
  * Never modifies critique data, scores, or applicability.
  */
-import { usesEvidenceCalibration, isMeasuredScoringPolicy, getCalibrationReportScore } from "./scoringCalibration.ts";
+import { usesEvidenceCalibration, isMeasuredScoringPolicy, getCalibrationReportScore, getCalibrationProposal, getCalibrationMetricPresentation, getCalibrationCompositeStatuses, scorePresentation, usesTechnicalAuthority, usesTechnicalAuthorityV2, weightedAvailableReportScore } from "./scoringCalibration.ts";
 import { selectAuralisHybridInputs } from "./mudPreventionDiagnostic.ts";
 
 export interface SourceDiagnosticRow {
@@ -384,10 +384,10 @@ export function classifyA2VocalLayerAssertionSupport(evidence: ReturnType<typeof
 /** Single version-aware arithmetic trace for the summary, detail screen and export.
  * This is a heuristic, not measured listener behaviour. Historical score policies
  * retain their formulas; measured policy does not apply the old LUFS skip penalty. */
-export function computeStreamingReadinessTrace(c:any,scorecard:ReadonlyArray<{matchPercent:number}>,ceiling:number|null) {
+export function computeStreamingReadinessTrace(c:any,scorecard:ReadonlyArray<{matchPercent:number}>,ceiling:number|null,proposal?:{production:number;engagement:number}) {
  const revised=usesEvidenceCalibration(c);
- const production=revised?getCalibrationReportScore(c,"scores.overallProduction"):c?.scores?.overallProduction??75;
- const engagement=revised?getCalibrationReportScore(c,"scores.commercialReadiness"):c?.scores?.commercialReadiness??75;
+ const production=proposal?.production??(revised?getCalibrationReportScore(c,"scores.overallProduction"):c?.scores?.overallProduction??75);
+ const engagement=proposal?.engagement??(revised?getCalibrationReportScore(c,"scores.commercialReadiness"):c?.scores?.commercialReadiness??75);
  const lufs=selectAuralisHybridInputs(c?.auralisNarrativeMeasurements,c?.liveMetrics).integratedLufs.value;
  let modifier=0;
  if(!isMeasuredScoringPolicy(c)&&lufs!==undefined&&lufs< -12.5)modifier+=Math.round(Math.abs(lufs+12.5)*1.8);
@@ -396,10 +396,62 @@ export function computeStreamingReadinessTrace(c:any,scorecard:ReadonlyArray<{ma
  const skip=production===null||engagement===null?null:Math.min(85,Math.max(0,91-Math.round(engagement*.70+production*.20)+modifier));
  const completion=skip===null?null:Math.min(100,Math.max(15,100-skip));
  const matchAverage=scorecard.length?scorecard.reduce((sum,x)=>sum+(x.matchPercent??0),0)/scorecard.length:75;
- const weighted=completion===null||engagement===null?null:completion*.40+matchAverage*.30+engagement*.30;
+ const scorecardAvailable=!!proposal||!usesTechnicalAuthorityV2(c)||technicalScorecardInputs(c,false)!==null;
+ const weighted=completion===null||engagement===null||!scorecardAvailable?null:completion*.40+matchAverage*.30+engagement*.30;
  const preCap=weighted===null?null:Math.round(weighted);
  const final=preCap===null?null:ceiling===null?preCap:Math.min(preCap,ceiling);
- return {production,engagement,modifier,skip,completion,matchAverage,weighted,preCap,final};
+ return {production,engagement,modifier,skip,completion,matchAverage,scorecardAvailable,weighted,preCap,final};
+}
+// Isolated scorecard input projection for a report, never a stored critique.
+export function technicalScorecardInputs(c:any,allowProposals:boolean) {
+ if(!usesTechnicalAuthority(c))return null;
+ const score=(path:string)=>getCalibrationReportScore(c,path)??(allowProposals?getCalibrationProposal(c,path):null);
+ const prod=score("scores.overallProduction"),eng=score("scores.commercialReadiness"),flow=score("arrangement.flowScore");
+ const mix=score("mixQuality.score"),voc=score("performance.vocalScore"),inst=score("performance.instrumentalScore");
+ const theory=score("musicTheory.score"),lyrics=score("lyricalImpact.score");
+ // Required scorecard inputs must exist; an explicit independent descriptor
+ // can substitute only where the existing scorecard already uses it.
+ const finite=(v:unknown)=>typeof v==="number"&&Number.isFinite(v);
+ const live=c?.liveMetrics, o=c?.spotifyOverrides, call2=c?.subMetricsCall2;
+ if(prod!==null&&eng!==null&&
+  (flow!==null||finite(o?.danceability))&&
+  (inst!==null||(finite(o?.acousticness)||finite(call2?.acousticness?.score)||finite(live?.calculatedBassEnergy)&&finite(live?.calculatedHighEnergy))&&(finite(o?.instrumentalness)||c?.performance?.vocalApplicable===true||c?.performance?.vocalApplicable===false))&&
+  (theory!==null||finite(o?.valence)||finite(call2?.moodValence?.score))&&
+  (lyrics!==null||finite(call2?.speechiness?.score))&&
+  (mix!==null||finite(o?.liveness)||finite(live?.calculatedStereoCorrelation))){
+  const copy={...c,scores:{...c.scores,overallProduction:prod,commercialReadiness:eng},
+   arrangement:{...c.arrangement,flowScore:flow},performance:{...c.performance,instrumentalScore:inst,vocalScore:voc},
+   musicTheory:{...c.musicTheory,score:theory},lyricalImpact:{...c.lyricalImpact,score:lyrics},mixQuality:{...c.mixQuality,score:mix}};
+  return {copy,production:prod,engagement:eng};
+ }
+ return null;
+}
+
+// Display-only estimates are never assigned to critique or used as confirmed inputs.
+export function computeTechnicalCategoryPresentations(c:any,official:{streamingReadiness:number|null;estimatedSkipRate:number|null;estimatedCompletionRate:number|null;sonicSoundprint:number|null;compositionalDepth:number|null}, commercial:number|null,scorecard:(c:any)=>ReadonlyArray<{matchPercent:number}>,ceiling:number|null) {
+ const statuses=getCalibrationCompositeStatuses(c);
+ const estimate=(path:string)=>getCalibrationReportScore(c,path)??getCalibrationProposal(c,path);
+ const view=(key:string,score:number|null,proposal:number|null=null)=>scorePresentation(score,usesTechnicalAuthority(c)?proposal:null,statuses[key]?.status,statuses[key]?.uncertainWeight);
+ const prod=estimate("scores.overallProduction"),eng=estimate("scores.commercialReadiness"),flow=estimate("arrangement.flowScore");
+ const mix=estimate("mixQuality.score"),voc=estimate("performance.vocalScore"),inst=estimate("performance.instrumentalScore");
+ const vocalApplicable=c?.performance?.vocalApplicable!==false;
+ const dyn=estimate("subMetricsCall2.acousticTension.dynamicModulation"),climax=estimate("subMetricsCall2.acousticTension.climaxTrajectory");
+ const weighted=(parts:Array<[number|null,number]>)=>weightedAvailableReportScore(parts);
+ const base=weighted([[mix,50],[inst,20],...(vocalApplicable?[[voc,30] as [number|null,number]]:[])]);
+ const penalty=Math.round(Math.max(0,c?.productionFinishEvidence?.technicalFinishPenalty??c?.productionFinishEvidence?.dynamicFinishPenalty??0)*.80);
+ let proposedTrace:ReturnType<typeof computeStreamingReadinessTrace>|null=null;
+ const projected=technicalScorecardInputs(c,true);
+ if(projected&&official.streamingReadiness===null){
+  const card=scorecard(projected.copy);
+  if(card.length===7&&card.every(x=>typeof x.matchPercent==="number"&&Number.isFinite(x.matchPercent)&&x.matchPercent>=0&&x.matchPercent<=100))proposedTrace=computeStreamingReadinessTrace(c,card,ceiling,{production:projected.production,engagement:projected.engagement});
+ }
+ return {streamingReadiness:view("streamingReadiness",official.streamingReadiness,proposedTrace?.final??null),
+  estimatedSkipRate:view("streamingReadiness",official.estimatedSkipRate,proposedTrace?.skip??null),
+  estimatedCompletionRate:view("streamingReadiness",official.estimatedCompletionRate,proposedTrace?.completion??null),
+  sonicSoundprint:view("sonicSoundprint",official.sonicSoundprint,base===null?null:Math.max(0,base-penalty)),
+  structuralEngagement:view("structuralEngagement",official.compositionalDepth,weighted([[flow,40],[dyn,30],[climax,30]])),
+  compositionalDepth:getCalibrationMetricPresentation(c,"musicTheory.score",c?.musicTheory?.score??75),
+  commercialImpact:view("commercialImpact",commercial,weighted([[eng,80],[prod,20]]))};
 }
 export function getStreamingReadinessLineageRows(
   critique: any,
@@ -579,8 +631,9 @@ export function getStreamingReadinessLineageRows(
   add(group, "Estimated skip probability", skip);
   add(group, "Estimated completion rate", completion);
   add(group, "Completion weighted contribution (40%; points)", completion===null?null:Math.round(completion * .40 * 1e6)/1e6);
-  add(group, "Seven-dimension profile match unrounded", matchAverage);
-  add(group, "Profile match weighted contribution (30%; points)", Math.round(matchAverage * .30 * 1e6)/1e6);
+  add(group, "Scorecard availability for confirmed trace", trace.scorecardAvailable?"AVAILABLE":"WITHHELD — required confirmed score inputs missing");
+  add(group, "Seven-dimension profile match unrounded", trace.scorecardAvailable?matchAverage:null);
+  add(group, "Profile match weighted contribution (30%; points)", trace.scorecardAvailable?Math.round(matchAverage * .30 * 1e6)/1e6:null);
   add(group, "Engagement weighted contribution (30%; points)", commercial===null?null:Math.round(commercial * .30 * 1e6)/1e6);
   add(group, "Weighted total BEFORE ROUNDING", trace.weighted===null?null:Math.round(trace.weighted*1e6)/1e6);
   add(group, "Rounded Streaming Readiness BEFORE verified-finish cap", preCap);

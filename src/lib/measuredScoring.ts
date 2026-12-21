@@ -3,7 +3,7 @@ import { GENRE_MAP } from "../data/musicData.ts";
 import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METHODS } from "../data/auralisReferenceV1.ts";
 import type { ReferenceRecord } from "../data/auralisReferenceV1.ts";
 import { validateAuralisNarrativeMeasurements } from "./mudPreventionDiagnostic.ts";
-import { checkMetricEvidence, usesTechnicalAuthority, TECHNICAL_AUTHORITY_VERSION, describeTechnicalMainConcerns } from "./scoringCalibration.ts";
+import { checkMetricEvidence, usesTechnicalAuthority, usesTechnicalAuthorityV2, type TechnicalAuthorityVersion, describeTechnicalMainConcerns } from "./scoringCalibration.ts";
 
 export const MEASURED_SCORING_VERSION = "measured-scoring-v1" as const;
 export const MEASURED_SCORING_V2 = "measured-scoring-v2" as const;
@@ -38,8 +38,18 @@ export function selectTechnicalReference(detected:unknown,manual:unknown):Techni
  const pair=selected??original;
  return {detected:original,selected:pair,source:selected?"USER":"DETECTED",family:resolveMeasuredFamily(pair)};
 }
+export function directTechnicalReferencePair(choice:unknown) {
+ return validatedGenrePair(choice==="ROCK"?{genre:"Rock",subgenre:"Heritage Rock / Mainstream Rock"}:choice==="COUNTRY"?{genre:"Country",subgenre:"Outlaw Country / Classic Country Catalog"}:null);
+}
 export function describeTechnicalReferenceSelection(c:any):string|null {
- if(!usesTechnicalAuthority(c)||c.technicalReferenceSelection?.source!=="USER")return null;
+ if(!usesTechnicalAuthority(c)||!c.technicalReferenceSelection)return null;
+ if(c.technicalReferenceSelection.source==="DETECTED"&&usesTechnicalAuthorityV2(c)){
+  const selection=c.technicalReferenceSelection as TechnicalReferenceSelection;
+  if(JSON.stringify(selectTechnicalReference(selection.detected,null))!==JSON.stringify(selection))return null;
+  const family=selection.family;
+  return "Automatic reference family: "+(family??"unresolved")+". "+(family&&AURALIS_REFERENCE_V1.some(r=>r.family===family)?"Approved reference comparison; not a quality verdict.":"No approved reference population; measured family scores unavailable. Alternate comparisons are diagnostic only.");
+ }
+ if(c.technicalReferenceSelection.source!=="USER")return null;
  const selection=c.technicalReferenceSelection as TechnicalReferenceSelection;
  const pair=validatedGenrePair(selection.selected);
  if(!pair||resolveMeasuredFamily(pair)!==selection.family)return null;
@@ -475,10 +485,10 @@ export function finalizeMeasuredScoring(c:any,file:{name:string;size:number}|nul
 // Versioned, score-inert technical facts. Only a fresh finalized bound measurement may
 // create these fields; a display-only spectrum never becomes a score credential.
 export type TechnicalAuthorityFindings={
- version:typeof TECHNICAL_AUTHORITY_VERSION; identity:MeasuredScoringReport["identity"];
+ version:TechnicalAuthorityVersion; identity:MeasuredScoringReport["identity"];
  source:"BOUND_WORKER_MEASUREMENTS"|"UNAVAILABLE"; spectral:string; lowEnd:string; midrange:string; highEnd:string;
  dynamics:string; trajectory:string; stereo:string; localSpectrum:string;
- localizedDepartures:{band:string;share:number;median:number;q95:number;z:number;aboveQ95:boolean;belowQ05:boolean}[];
+ localizedDepartures:{band:string;share:number;median:number;q05?:number;q95:number;z:number;aboveQ95:boolean;belowQ05:boolean}[];
  alternativeComparisons:{family:ReferenceFamily;referenceCount:number;distance:number;rawTier:MeasuredTier;scoringImpact:"NONE";bandComparisons:{band:string;share:number;median:number;q05:number;q95:number;z:number}[]}[];
  listeningContext?:{frequencyBalance:unknown;stereoField:unknown;dominanceIssues:unknown};
 };
@@ -492,7 +502,7 @@ export function buildTechnicalAuthorityFindings(c:any,localSpectrum:string|null=
  const family=c.measuredScores.family as ReferenceFamily|null;
  const result=c.measuredScores.metrics?.spectralMatch?.result as MetricResult|null;
  const localizedDepartures=m&&result?.bandShares&&result.bandCorridors&&result.bandZ?result.bandShares.map((share,i)=>({
-   band:bandLabels[i],share,median:result.bandCorridors![i].median,q95:result.bandCorridors![i].q95,z:result.bandZ![i],
+   band:bandLabels[i],share,median:result.bandCorridors![i].median,q05:result.bandCorridors![i].q05,q95:result.bandCorridors![i].q95,z:result.bandZ![i],
    aboveQ95:share>result.bandCorridors![i].q95,belowQ05:share<result.bandCorridors![i].q05
  })): [];
  const altFamilies:ReferenceFamily[]=family==="FOLK_ACOUSTIC"?["COUNTRY","ROCK"]:family==="COUNTRY"?["ROCK"]:[];
@@ -507,7 +517,7 @@ export function buildTechnicalAuthorityFindings(c:any,localSpectrum:string|null=
  const validStereo=Array.isArray(stereo)&&stereo.length===2&&stereo.every((b:any,i:number)=>b?.label===(i===0?"20–60 Hz":"60–250 Hz")&&[b.totalFrames,b.validFrames,b.negativeFrames,b.cancellationFrames].every(n=>Number.isSafeInteger(n)&&n>=0)&&b.negativeFrames<=b.validFrames&&b.validFrames+b.cancellationFrames<=b.totalFrames);
  const stereoText=validStereo?stereo.map((b:any)=>b.label+": "+b.validFrames+" normalized stereo frames, "+b.negativeFrames+" negative correlation frames, "+b.cancellationFrames+" complete cancellation frames of "+b.totalFrames+" measured frames"+(finite(b.minMonoChangeDb)?"; minimum measured mono change "+b.minMonoChangeDb.toFixed(2)+" dB":"")+(finite(b.maxAbsAsymmetryDb)?"; maximum absolute L/R imbalance "+b.maxAbsAsymmetryDb.toFixed(2)+" dB":"")).join("; ")+". Dependent stereo measurements, not a verdict about width or defect.":m?.channelCount===1?"Mono recording; stereo fold-down not applicable.":"Validated low-band stereo observations unavailable.";
  const departures=localizedDepartures.filter(b=>b.aboveQ95||b.belowQ05).map(b=>b.band+" "+(b.aboveQ95?"above the 95th":"below the 5th")+" reference percentile ("+b.share.toFixed(2)+"% vs median "+b.median.toFixed(2)+"%)");
- return {version:TECHNICAL_AUTHORITY_VERSION,identity,source:m?"BOUND_WORKER_MEASUREMENTS":"UNAVAILABLE",
+ return {version:c.calibrationAudit.technicalAuthorityVersion,identity,source:m?"BOUND_WORKER_MEASUREMENTS":"UNAVAILABLE",
    spectral:group([0,1,2,3,4,5,6])+(departures.length?" Localized reference departures: "+departures.join("; ")+".":"")+" Relative shares and percentile observations do not establish audible defects.",
    lowEnd:group([0,1,2])+" Source separation not established by mix measurements.",
    midrange:group([2,3,4])+" Masking and audible harshness require listening corroboration.",
@@ -516,6 +526,22 @@ export function buildTechnicalAuthorityFindings(c:any,localSpectrum:string|null=
    trajectory:"Peak 3-second programme window centre "+v(m?.peakTimeSec,"s")+"; peak "+v(m?.peakLufs,"LUFS")+"; opening-to-peak rise "+v(m?.openingRiseLu,"LU")+". Not evidence of artistic climax or payoff.",
    stereo:stereoText,localSpectrum:m&&localSpectrum?localSpectrum:"Detailed local spectrum unavailable or not linked to the fresh analysis.",
    localizedDepartures,alternativeComparisons};
+}
+
+// Localized measurements are reporting observations, never an additional penalty.
+export function technicalSpectralObservationRows(c:any):string[] {
+ const f=c?.technicalAuthorityFindings;
+ if(!usesTechnicalAuthority(c)||f?.identity!=="BROWSER_PCM_AND_SERVER_ENCODED_BINDING"||f.source!=="BOUND_WORKER_MEASUREMENTS"||!validateAuralisNarrativeMeasurements(c.auralisNarrativeMeasurements))return [];
+ const rows:string[]=[];
+ if(typeof f.localSpectrum==="string")rows.push(f.localSpectrum);
+ const format=(b:any)=>bandLabels.includes(b?.band)&&[b.share,b.median,b.q95].every(v=>finite(v)&&v>=0&&v<=100)?
+  b.band+": "+b.share.toFixed(2)+"% vs median "+b.median.toFixed(2)+"% (reference "+(finite(b.q05)?b.q05.toFixed(2)+"–":"95th percentile ")+b.q95.toFixed(2)+"%).":null;
+ if(Array.isArray(f.localizedDepartures))for(const b of f.localizedDepartures){const row=format(b);if(row)rows.push("Selected reference: "+row);}
+ if(Array.isArray(f.alternativeComparisons))for(const a of f.alternativeComparisons){
+  if(!["ROCK","COUNTRY"].includes(a?.family)||a.scoringImpact!=="NONE"||!Array.isArray(a.bandComparisons))continue;
+  for(const b of a.bandComparisons){const row=format(b);if(row)rows.push(a.family+" shadow only (no scoring impact): "+row);}
+ }
+ return rows;
 }
 
 // Fresh reports only: move full-mix factual engineering prose to deterministic
