@@ -14,8 +14,8 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 // Recording-specific scoring authorization has been retired from production.
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
-import { finalizeMeasuredScoring, buildTechnicalAuthorityFindings, applyTechnicalAuthorityNarratives, directTechnicalReferencePair } from "./lib/measuredScoring";
-import { isMeasuredScoringPolicy, usesTechnicalAuthority, usesTechnicalAuthorityV2, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
+import { completeMeasuredReport, applyReportGenreSelection, directTechnicalReferencePair } from "./lib/measuredScoring";
+import { isMeasuredScoringPolicy, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -478,35 +478,11 @@ export default function App() {
   };
 
   const completeMeasuredScoring=(critique:CritiqueData,file:File|null,packet:unknown,lineage:unknown,profile?:SonicLensSavedMasterEqProfile|null)=>{
-    if(finalizeMeasuredScoring(critique,file,packet,lineage)){
-      if(usesTechnicalAuthorityV2(critique))return critique;
-    if(usesTechnicalAuthority(critique)){
-        const geometry=validateAuralisNarrativeMeasurements(critique.auralisNarrativeMeasurements);
-        const findings=buildTechnicalAuthorityFindings(critique,geometry&&profile?describeLocalSpectralProminence(profile,geometry):null);
-        if(findings){applyTechnicalAuthorityNarratives(critique,findings);critique.technicalAuthorityFindings=findings;}
-      }
-      summarizeCalibrationParents(critique);
-      captureCalibrationStage(critique,"MEASURED_FINAL","Final measured/listening authority and existing weighted parents");
-    }
+    completeMeasuredReport(critique,file,packet,lineage,profile?geometry=>describeLocalSpectralProminence(profile,geometry):undefined);
   };
 
-  const applyGenreOverride = (critique: CritiqueData): CritiqueData => {
-    if(usesTechnicalAuthority(critique)){
-      const pair=critique.technicalReferenceSelection?.selected;
-      return pair?{...critique,vibe:{...critique.vibe,...pair}}:critique;
-    }
-    if (genreMode === "manual" && selectedMainGenre) {
-      return {
-        ...critique,
-        vibe: {
-          ...critique.vibe,
-          genre: selectedMainGenre,
-          subgenre: selectedSubGenre || "Alternative Mix"
-        }
-      };
-    }
-    return critique;
-  };
+  const applyGenreOverride = (critique: CritiqueData): CritiqueData =>
+    applyReportGenreSelection(critique,genreMode==="manual"&&selectedMainGenre?{genre:selectedMainGenre,subgenre:selectedSubGenre||"Alternative Mix"}:null);
 
   // Final production-finish guardrail runs on the same liveMetrics object that feeds
   // Engineering Studio, eliminating the separate client->server evidence handoff.
@@ -2473,7 +2449,7 @@ export default function App() {
         (overriddenFinalCritique as any).auralisEngineering = queuedEvidence.engineering;
       if (queuedEvidence?.sourceLineage)
         (overriddenFinalCritique as any).auralisSourceLineage = queuedEvidence.sourceLineage;
-      if(!a2PilotEnabled)completeMeasuredScoring(overriddenFinalCritique,queuedEvidenceFile,queuedEvidence?.narrativePacket,queuedEvidence?.sourceLineage);
+      if(!a2PilotEnabled)completeMeasuredScoring(overriddenFinalCritique,queuedEvidenceFile,queuedEvidence?.narrativePacket,queuedEvidence?.sourceLineage,queuedMasterEq);
       (overriddenFinalCritique as any).auralisBetaScoringAudit =
         buildAuralisBetaScoringAudit(overriddenFinalCritique, queuedServerReturnedSpectralScore);
       // Historic paired trial rows remain readable; no new trial records are created.

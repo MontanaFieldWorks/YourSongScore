@@ -6,8 +6,8 @@ import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
 import { describeEncodingDisclosure, describeTechnicalReferenceSelection, technicalSpectralObservationRows } from "../lib/measuredScoring";
-import { isMeasuredScoringPolicy, getMeasuredCompositeShares, getMeasuredParentChanges, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning, getCalibrationMetricPresentation, scorePresentation, scorePresentationText, scorePresentationValue, technicalMainNarrativeRows, usesTechnicalAuthority, usesTechnicalAuthorityV2, type ScorePresentation } from "../lib/scoringCalibration";
-import { getSourceVerificationRows, getStreamingReadinessLineageRows, computeStreamingReadinessTrace, computeTechnicalCategoryPresentations, technicalScorecardInputs } from "../lib/sourceVerificationDiagnostics";
+import { isMeasuredScoringPolicy, getMeasuredCompositeShares, getMeasuredParentChanges, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning, getCalibrationMetricPresentation, scorePresentation, scorePresentationText, scorePresentationValue, technicalMainNarrativeRows, describeEvidenceCommercialImpact, usesTechnicalAuthority, usesTechnicalAuthorityV2, type ScorePresentation } from "../lib/scoringCalibration";
+import { getSourceVerificationRows, getStreamingReadinessLineageRows, computeStreamingReadinessTrace, computeTechnicalCategoryPresentations, technicalScorecardInputs, computeTechnicalStreamingView, computeEchoNestScorecard, estimateInstrumentalness } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
 import { appendA2ProvenanceToSourceDiagnostics } from "../lib/a2ScoringProvenance";
@@ -540,136 +540,7 @@ export function computeCommercialImpactScore(critique: any): number | null {
   );
 }
 
-// Instrumentalness represents the likelihood that vocals are absent, not the
-// amount of midrange energy or the quality of instrumental performance.
-// Reuse this one value in both the visible DNA panel and the exported scorecard.
-function estimateInstrumentalness(
-  critique: any,
-  baseInstrumentalness: number,
-  instrumentalScore: number
-): number {
-  const manual = critique?.spotifyOverrides?.instrumentalness;
-  if (typeof manual === "number" && Number.isFinite(manual)) {
-    return Math.max(0, Math.min(100, Math.round(manual)));
-  }
-  const vocalStatus = critique?.performance?.vocalApplicable;
-  const vocalSubs = critique?.subMetricsCall3?.vocalTrackingSubs;
-  const subStatuses = [
-    vocalSubs?.pitchAccuracy?.applicable,
-    vocalSubs?.dynamicDelivery?.applicable,
-  ];
-  if (vocalStatus === false || (vocalStatus == null && subStatuses.every(v => v === false))) {
-    return 98; // established no vocals: high proxy, not a measured probability
-  }
-  if (vocalStatus === true || (vocalStatus == null && subStatuses.some(v => v === true))) {
-    return 2; // established vocals: low proxy, not a measured probability
-  }
-  // Old/incomplete critiques lack a vocal-presence finding: preserve baseline.
-  const offset = Math.round(((instrumentalScore || 75) - 75) * 0.3);
-  return Math.max(1, Math.min(98, baseInstrumentalness + offset));
-}
-
-export function computeEchoNestScorecard(critique: any) {
-  const liveMetrics = critique?.liveMetrics;
-  const overallProductionVal = critique?.scores?.overallProduction ?? 75;
-  const commercialReadinessVal = critique?.scores?.commercialReadiness ?? 75;
-  const flowScoreVal = critique?.arrangement?.flowScore ?? 75;
-  const vocalScoreVal = critique?.performance?.vocalScore ?? 75;
-  const instrumentalScoreVal = critique?.performance?.instrumentalScore ?? 75;
-  const theoryScoreVal = critique?.musicTheory?.score ?? 72;
-  const lyricsScoreVal = critique?.lyricalImpact?.score ?? 70;
-  const mixScoreVal = critique?.mixQuality?.score ?? 75;
-
-  const profile = getSubgenreProfile(critique?.vibe?.genre || "", critique?.vibe?.subgenre || "");
-
-  const baseAcousticness = Math.round(((profile.acousticMin + profile.acousticMax) / 2) * 100);
-  const baseDanceability = Math.round(((profile.danceMin + profile.danceMax) / 2) * 100);
-  const baseEnergy = Math.round(((profile.energyMin + profile.energyMax) / 2) * 100);
-  const baseValence = Math.round(((profile.valenceMin + profile.valenceMax) / 2) * 100);
-  const baseInstrumentalness = Math.round(((profile.instMin + profile.instMax) / 2) * 100);
-  const baseSpeechiness = Math.round(((profile.speechMin + profile.speechMax) / 2) * 100);
-  const baseLiveness = Math.round(((profile.liveMin + profile.liveMax) / 2) * 100);
-
-  const acousticnessOffset = Math.round(((instrumentalScoreVal || 70) % 15) - 7);
-  const acousticness = critique?.spotifyOverrides?.acousticness ?? critique?.subMetricsCall2?.acousticness?.score ?? (() => {
-    if (liveMetrics?.calculatedBassEnergy !== undefined && liveMetrics?.calculatedHighEnergy !== undefined) {
-      const bassRatio = liveMetrics.calculatedBassEnergy / Math.max(1, liveMetrics.calculatedHighEnergy);
-      return Math.round(Math.min(95, Math.max(5, (bassRatio / 3) * 100)));
-    }
-    return Math.max(5, Math.min(95, baseAcousticness + acousticnessOffset));
-  })();
-
-  const danceabilityOffset = Math.round(((flowScoreVal || 70) - 72) * 0.4);
-  const danceability = critique?.spotifyOverrides?.danceability ?? Math.max(15, Math.min(95, baseDanceability + danceabilityOffset));
-
-  const energyOffset = Math.round(((overallProductionVal || 75) % 15) - 4);
-  const energy = (() => {
-    const selectedLufs = selectAuralisHybridInputs(critique?.auralisNarrativeMeasurements, liveMetrics).integratedLufs.value;
-    if (!isMeasuredScoringPolicy(critique) && selectedLufs !== undefined && liveMetrics?.calculatedHighEnergy !== undefined) {
-      const lufsFactor = Math.min(1, Math.max(0, (selectedLufs + 22) / 16));
-      const highFactor = Math.min(1, liveMetrics.calculatedHighEnergy / 50);
-      return Math.round(Math.min(96, Math.max(10, (lufsFactor * 0.6 + highFactor * 0.4) * 100)));
-    }
-    return Math.max(10, Math.min(96, baseEnergy + energyOffset));
-  })();
-
-  const valenceOffset = Math.round(((theoryScoreVal || 72) - 72) * 0.3);
-  const valence = critique?.spotifyOverrides?.valence ?? critique?.subMetricsCall2?.moodValence?.score ?? Math.max(8, Math.min(95, baseValence + valenceOffset));
-
-  const instrumentalness = estimateInstrumentalness(critique, baseInstrumentalness, instrumentalScoreVal);
-
-  const speechinessOffset = Math.round(((lyricsScoreVal || 70) - 70) * 0.2);
-  const speechiness = critique?.subMetricsCall2?.speechiness?.score ?? Math.max(2, Math.min(92, baseSpeechiness + speechinessOffset));
-
-  const livenessOffset = Math.round(((mixScoreVal || 75) % 10) - 4);
-  const liveness = critique?.spotifyOverrides?.liveness ?? (() => {
-    if (liveMetrics?.calculatedStereoCorrelation !== undefined) {
-      return Math.round(Math.min(95, Math.max(5, (1 - liveMetrics.calculatedStereoCorrelation) * 100)));
-    }
-    return Math.max(5, Math.min(95, baseLiveness + livenessOffset));
-  })();
-
-  const targetDanceability = Math.round(((profile.danceMin + profile.danceMax) / 2) * 100);
-  const targetEnergy = Math.round(((profile.energyMin + profile.energyMax) / 2) * 100);
-  const targetAcousticness = Math.round(((profile.acousticMin + profile.acousticMax) / 2) * 100);
-  const targetValence = Math.round(((profile.valenceMin + profile.valenceMax) / 2) * 100);
-  const targetSpeechiness = Math.round(((profile.speechMin + profile.speechMax) / 2) * 100);
-  const targetInstrumentalness = Math.round(((profile.instMin + profile.instMax) / 2) * 100);
-  const targetLiveness = Math.round(((profile.liveMin + profile.liveMax) / 2) * 100);
-
-  const danceMinBound = Math.round(profile.danceMin * 100);
-  const danceMaxBound = Math.round(profile.danceMax * 100);
-  const energyMinBound = Math.round(profile.energyMin * 100);
-  const energyMaxBound = Math.round(profile.energyMax * 100);
-  const acousticMinBound = Math.round(profile.acousticMin * 100);
-  const acousticMaxBound = Math.round(profile.acousticMax * 100);
-  const valenceMinBound = Math.round(profile.valenceMin * 100);
-  const valenceMaxBound = Math.round(profile.valenceMax * 100);
-  const speechMinBound = Math.round(profile.speechMin * 100);
-  const speechMaxBound = Math.round(profile.speechMax * 100);
-  const instMinBound = Math.round(profile.instMin * 100);
-  const instMaxBound = Math.round(profile.instMax * 100);
-  const liveMinBound = Math.round(profile.liveMin * 100);
-  const liveMaxBound = Math.round(profile.liveMax * 100);
-
-  const danceabilityMatch = danceability >= danceMinBound && danceability <= danceMaxBound ? 100 : Math.max(0, Math.min(100, Math.round(100 - Math.abs(danceability - targetDanceability))));
-  const energyMatch = energy >= energyMinBound && energy <= energyMaxBound ? 100 : Math.max(0, Math.min(100, Math.round(100 - Math.abs(energy - targetEnergy))));
-  const acousticnessMatch = acousticness >= acousticMinBound && acousticness <= acousticMaxBound ? 100 : Math.max(0, Math.min(100, Math.round(100 - Math.abs(acousticness - targetAcousticness))));
-  const valenceMatch = valence >= valenceMinBound && valence <= valenceMaxBound ? 100 : Math.max(0, Math.min(100, Math.round(100 - Math.abs(valence - targetValence))));
-  const speechinessMatch = speechiness >= speechMinBound && speechiness <= speechMaxBound ? 100 : Math.max(0, Math.min(100, Math.round(100 - Math.abs(speechiness - targetSpeechiness))));
-  const instrumentalnessMatch = instrumentalness >= instMinBound && instrumentalness <= instMaxBound ? 100 : Math.max(0, Math.min(100, Math.round(100 - Math.abs(instrumentalness - targetInstrumentalness))));
-  const livenessMatch = liveness >= liveMinBound && liveness <= liveMaxBound ? 100 : Math.max(0, Math.min(100, Math.round(100 - Math.abs(liveness - targetLiveness))));
-
-  return [
-    { label: "Danceability", value: danceability, min: danceMinBound, max: danceMaxBound, matchPercent: danceabilityMatch },
-    { label: "Energy", value: energy, min: energyMinBound, max: energyMaxBound, matchPercent: energyMatch },
-    { label: "Acousticness", value: acousticness, min: acousticMinBound, max: acousticMaxBound, matchPercent: acousticnessMatch },
-    { label: "Mood Valence", value: valence, min: valenceMinBound, max: valenceMaxBound, matchPercent: valenceMatch },
-    { label: "Speechiness", value: speechiness, min: speechMinBound, max: speechMaxBound, matchPercent: speechinessMatch },
-    { label: "Instrumentalness", value: instrumentalness, min: instMinBound, max: instMaxBound, matchPercent: instrumentalnessMatch },
-    { label: "Liveness", value: liveness, min: liveMinBound, max: liveMaxBound, matchPercent: livenessMatch },
-  ];
-}
+export { computeEchoNestScorecard } from "../lib/sourceVerificationDiagnostics";
 
 export function computeCategoryScores(critique: any) {
   const v2=usesEvidenceCalibration(critique);
@@ -677,9 +548,10 @@ export function computeCategoryScores(critique: any) {
   const overallProductionVal = reportScore("scores.overallProduction",critique?.scores?.overallProduction ?? 75);
   const commercialReadinessVal = reportScore("scores.commercialReadiness",critique?.scores?.commercialReadiness ?? 75);
 
-  const echoNestData=computeEchoNestScorecard(critique);
-  const streamingTrace=computeStreamingReadinessTrace(critique,echoNestData,getVerifiedProductionFinishCeiling(critique));
-  const completeScorecard=!usesTechnicalAuthorityV2(critique)||technicalScorecardInputs(critique,false)!==null;
+  const ceiling=getVerifiedProductionFinishCeiling(critique);
+  const technicalView=usesTechnicalAuthorityV2(critique)?computeTechnicalStreamingView(critique,computeEchoNestScorecard,ceiling,false):null;
+  const streamingTrace=technicalView?.trace??computeStreamingReadinessTrace(critique,computeEchoNestScorecard(critique),ceiling);
+  const completeScorecard=technicalView?technicalView.status==="SUPPORTED":true;
   const echoNestAvgMatch=completeScorecard?streamingTrace.matchAverage:null;
   const scoreStreamingReadiness=completeScorecard?streamingTrace.final:null;
 
@@ -737,6 +609,7 @@ export function computeCategoryScores(critique: any) {
 // The visible/exported algorithmic comparison uses exactly the same projected
 // inputs as a provisional Streaming Readiness trace, never as confirmed scoring.
 export function computeReportEchoNestScorecard(c:any,official=computeCategoryScores(c)) {
+ if(usesTechnicalAuthorityV2(c))return computeTechnicalStreamingView(c,computeEchoNestScorecard,getVerifiedProductionFinishCeiling(c),true);
  if(!usesTechnicalAuthority(c)||official.streamingReadiness!==null)return {rows:computeEchoNestScorecard(c),status:"SUPPORTED" as const};
  const projection=technicalScorecardInputs(c,true);
  return projection?{rows:computeEchoNestScorecard(projection.copy),status:"PROVISIONAL" as const}:{rows:[],status:"UNAVAILABLE" as const};
@@ -1840,7 +1713,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     if(isListeningCalibrationV1(critique))wsCalibration.addRow({path:"Calibration policy",changes:"listening-calibration-v1; provisional estimates contribute their original numeric value, without automatic upward inflation."});
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
-    if(critique.calibrationAudit?.technicalAuthorityVersion==="auralis-technical-authority-v1"){
+    if(usesTechnicalAuthority(critique)){
       const audit=critique.calibrationAudit;
       wsCalibration.addRow({path:"Main listening findings validation",changes:audit.mainFindingsStatus??"NOT_CAPTURED",assessmentStatus:audit.mainFindingsInvalidReason??""});
       for(const row of Object.values(audit.metrics))if(row.mainConcernReviews?.length)
@@ -1848,10 +1721,12 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     }
     if(isMeasuredScoringPolicy(critique)&&critique.measuredScores){
       const m=critique.measuredScores;
-      if(critique.technicalAuthorityFindings){
-        wsCalibration.addRow({path:"Auralis technical authority policy",changes:critique.technicalAuthorityFindings.version});
+      if(usesTechnicalAuthority(critique)){
+        wsCalibration.addRow({path:"Auralis technical authority policy",changes:critique.calibrationAudit.technicalAuthorityVersion});
+        wsCalibration.addRow({path:"Technical finalization",changes:critique.calibrationAudit.technicalFinalization??"NOT_CAPTURED"});
         wsCalibration.addRow({path:"Technical reference selection",changes:JSON.stringify(critique.technicalReferenceSelection??null)});
-        for(const [key,value] of Object.entries(critique.technicalAuthorityFindings))
+        if(!critique.technicalAuthorityFindings)wsCalibration.addRow({path:"Technical findings",changes:"NOT_CAPTURED"});
+        for(const [key,value] of Object.entries(critique.technicalAuthorityFindings??{}))
           wsCalibration.addRow({path:"Technical finding: "+key,changes:typeof value==="string"?value:JSON.stringify(value)}).alignment={wrapText:true,vertical:"top"};
         wsCalibration.addRow({path:"Original main listening concerns",changes:JSON.stringify(critique.calibrationAudit?.mainFindings??{})});
         wsCalibration.addRow({path:"Provisional parent estimates",changes:JSON.stringify(critique.calibrationAudit?.parentResults??{})});
@@ -1865,7 +1740,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       if(m.encodingDisclosure)wsCalibration.addRow({path:"Encoding disclosure — informational only",changes:describeEncodingDisclosure(m.encodingDisclosure)+"\n"+JSON.stringify(m.encodingDisclosure)}).alignment={wrapText:true,vertical:"top"};
       wsCalibration.addRow({path:"Crest factor — diagnostic only",changes:JSON.stringify(m.crestDiagnostic)});
       wsCalibration.addRow({path:"Loudness — informational only",changes:JSON.stringify(m.loudness)});
-      for(const [key,share] of Object.entries(getMeasuredCompositeShares(critique)))wsCalibration.addRow({path:"Nominal measured-input share: "+key,changes:share===null?"Unavailable":share.toFixed(2)+"% (not marginal score change)"});
+      for(const [key,share] of Object.entries(getMeasuredCompositeShares(critique)))wsCalibration.addRow({path:"Nominal measured-input share: "+key,changes:share===null?"Unavailable":share.toFixed(2)+(usesTechnicalAuthorityV2(critique)?"% (nominal applicable weight; not marginal score change)":"% (not marginal score change)")});
     }
     for(const [call,failure] of Object.entries(critique.calibrationAudit?.callFailures ?? {})) if(failure) wsCalibration.addRow({path:"Failed detailed analysis",call:Number(call),changes:failure.kind+"; HTTP "+(failure.status??"unknown")});
     if(!calibrationRows.length)wsCalibration.addRow({path:"Historical report: complete lineage not captured"});
@@ -2008,9 +1883,10 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     for (const diagnostic of getStreamingReadinessLineageRows(
       critique,
       getSubgenreProfile(critique?.vibe?.genre || "", critique?.vibe?.subgenre || ""),
-      computeEchoNestScorecard(critique),
-      computeCategoryScores(critique),
+      usesTechnicalAuthorityV2(critique)?reportScorecard.rows:computeEchoNestScorecard(critique),
+      {streamingReadiness:usesTechnicalAuthorityV2(critique)?scorePresentationValue(categoryPresentations.streamingReadiness):realCategoryScores.streamingReadiness},
       getVerifiedProductionFinishCeiling(critique),
+      "trace" in reportScorecard?reportScorecard:undefined,
     )) {
       const row = wsSourceDiagnostics.addRow(diagnostic);
       row.alignment = { vertical: "top", wrapText: true };
@@ -2308,9 +2184,9 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     ].filter(part => part.applicable && typeof part.score === "number");
 
     const aggNoteMap: Record<string, string> = {
-      "COMMERCIAL IMPACT":
-        `Weighted aggregate: Engagement Power ${usesEvidenceCalibration(critique)?getCalibrationReportScore(critique,"scores.commercialReadiness")??"Unavailable":critique?.scores?.commercialReadiness ?? 75} (80%) + ` +
-        `Production Index ${usesEvidenceCalibration(critique)?getCalibrationReportScore(critique,"scores.overallProduction")??"Unavailable":critique?.scores?.overallProduction ?? 75} (20%). ` +
+      "COMMERCIAL IMPACT": usesEvidenceCalibration(critique)?describeEvidenceCommercialImpact(critique,categoryPresentations.commercialImpact):
+        `Weighted aggregate: Engagement Power ${critique?.scores?.commercialReadiness ?? 75} (80%) + ` +
+        `Production Index ${critique?.scores?.overallProduction ?? 75} (20%). ` +
         `Result: ${aggScoreMap["COMMERCIAL IMPACT"]??"Unavailable"}.` +
         (getVerifiedProductionFinishCeiling(critique) !== null
           ? ` Multi-signal, server-verified production-finish ceiling: ${getVerifiedProductionFinishCeiling(critique)}; applied only if below the weighted result.`

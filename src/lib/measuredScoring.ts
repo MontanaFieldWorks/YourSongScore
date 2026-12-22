@@ -3,7 +3,7 @@ import { GENRE_MAP } from "../data/musicData.ts";
 import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METHODS } from "../data/auralisReferenceV1.ts";
 import type { ReferenceRecord } from "../data/auralisReferenceV1.ts";
 import { validateAuralisNarrativeMeasurements } from "./mudPreventionDiagnostic.ts";
-import { checkMetricEvidence, usesTechnicalAuthority, usesTechnicalAuthorityV2, type TechnicalAuthorityVersion, describeTechnicalMainConcerns } from "./scoringCalibration.ts";
+import { checkMetricEvidence, usesTechnicalAuthority, usesTechnicalAuthorityV2, type TechnicalAuthorityVersion, describeTechnicalMainConcerns, summarizeCalibrationParents, captureCalibrationStage } from "./scoringCalibration.ts";
 
 export const MEASURED_SCORING_VERSION = "measured-scoring-v1" as const;
 export const MEASURED_SCORING_V2 = "measured-scoring-v2" as const;
@@ -569,4 +569,29 @@ export function applyTechnicalAuthorityNarratives(c:any,f:TechnicalAuthorityFind
   const accepted=[...(m.acceptedStrengths??[]),...(m.acceptedWeaknesses??[])].map((e:any)=>e.location+": "+e.observation);
   m.commentary="Auralis: "+fact+" Listening assessment: "+(accepted.length?accepted.join("; "):"No corroborated specific listening finding retained.")+(m.technicalListeningConflict?" Main-pass concern unresolved.":"")+(describeTechnicalMainConcerns(c,path)?" "+describeTechnicalMainConcerns(c,path):"");
  }
+}
+
+// Production finalization transaction, shared by direct, queued, batch and
+// unsupported-source completion. Geometry is passed only after identity binds.
+// Already finalized / historical reports do not re-run or acquire new facts.
+export function completeMeasuredReport(c:any,file:{name:string;size:number}|null,packet:unknown,lineage:unknown,localSpectrum?:(geometry:NonNullable<ReturnType<typeof validateAuralisNarrativeMeasurements>>)=>string|null):boolean {
+ if(!finalizeMeasuredScoring(c,file,packet,lineage))return false;
+ if(usesTechnicalAuthority(c)){
+  const geometry=c.measuredScores.identity==="BROWSER_PCM_AND_SERVER_ENCODED_BINDING"?validateAuralisNarrativeMeasurements(c.auralisNarrativeMeasurements):null;
+  const findings=buildTechnicalAuthorityFindings(c,geometry&&localSpectrum?localSpectrum(geometry):null);
+  if(findings){applyTechnicalAuthorityNarratives(c,findings);c.technicalAuthorityFindings=findings;}
+ }
+ summarizeCalibrationParents(c);
+ captureCalibrationStage(c,"MEASURED_FINAL","Final measured/listening authority and existing weighted parents");
+ if(usesTechnicalAuthorityV2(c))c.calibrationAudit.technicalFinalization="COMPLETE_R1";
+ return true;
+}
+
+// A reference selection is an engineering comparison request, not permission
+// to replace detected genre, artistic conclusions or streaming profile.
+export function applyReportGenreSelection<T>(c:T,manual:{genre:string;subgenre:string}|null):T {
+ const report=c as any;
+ if(usesTechnicalAuthorityV2(report))return c;
+ const pair=usesTechnicalAuthority(report)?report.technicalReferenceSelection?.selected:manual;
+ return pair?{...report,vibe:{...report.vibe,...pair}}:c;
 }
