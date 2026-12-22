@@ -1163,7 +1163,10 @@ test("valid user reference is disclosed in both report views, missing or detecte
  c.technicalReferenceSelection=selectTechnicalReference(detected,{genre:"Folk / Singer-Songwriter",subgenre:"Traditional Folk"});
  assert.match(describeTechnicalReferenceSelection(c),/No approved measured scoring corridor/);
  c.technicalReferenceSelection=selectTechnicalReference(detected,null);
+ assert.match(describeTechnicalReferenceSelection(c),/Automatic reference family: ROCK/);
+ c.calibrationAudit.technicalAuthorityVersion="auralis-technical-authority-v1";
  assert.equal(describeTechnicalReferenceSelection(c),null);
+ c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_VERSION;
  c.technicalReferenceSelection={...selectTechnicalReference(detected,country),family:"ROCK"};
  assert.equal(describeTechnicalReferenceSelection(c),null);
  for(const file of ["CritiqueDisplay","CritiqueSummary"]){
@@ -1172,4 +1175,310 @@ test("valid user reference is disclosed in both report views, missing or detecte
  const display=await readFile(new URL("../src/components/CritiqueDisplay.tsx",import.meta.url),"utf8");
  assert.match(display,/Main listening findings validation/);
  assert.match(display,/mainFindingsInvalidReason/);
+});
+
+
+// B2: exact compact transcription of the archived XLSX Scoring Provenance
+// rows (final/contribution, applicability, status, saved proposal). The original
+// provider responses are NOT available; do not synthesize findings or replay them.
+import { TECHNICAL_AUTHORITY_V1, usesTechnicalAuthorityV2, getCalibrationProposal, getCalibrationMetricPresentation, scorePresentation, scorePresentationValue, scorePresentationText, technicalMainNarrativeRows } from "../src/lib/scoringCalibration.ts";
+import { directTechnicalReferencePair, technicalSpectralObservationRows } from "../src/lib/measuredScoring.ts";
+import { computeTechnicalCategoryPresentations } from "../src/lib/sourceVerificationDiagnostics.ts";
+const archivedB2Controls={
+"Auralis_Modern_Rock_Pristine_Master_320_YSS_Report":{rows:[
+["subMetricsCall1.spectralMatch",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.dynamicVariety",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.paletteCohesion",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.aestheticDesign",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.spaceAndDensity",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.mudPrevention",null,false,"DIAGNOSTIC_ONLY",null],
+["subMetricsCall1.sibilanceShaving",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall1.lowEndDivision",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall1.midrangeSpacing",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.stereoWidth",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall2.artisticAnalysis.artisticAlignment",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.atmosphericDepth",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.harmonicIntrigue",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.paletteSynergy",85,true,"SUPPORTED",85],
+["subMetricsCall2.melodicHooks.intervalMemory",85,true,"SUPPORTED",85],
+["subMetricsCall2.melodicHooks.syllabicPlacement",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall2.acousticTension.dynamicModulation",85,true,"SUPPORTED",85],
+["subMetricsCall2.acousticTension.climaxTrajectory",85,true,"SUPPORTED",85],
+["subMetricsCall2.songwritingDensity.vocalPocketing",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall2.songwritingDensity.poeticBrevity",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall3.compositionFlowSubs.structuralBuild",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.compositionFlowSubs.melodicTension",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.compositionFlowSubs.hookPlacement",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.compositionFlowSubs.sectionalContrast",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.vocalTrackingSubs.pitchAccuracy",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall3.vocalTrackingSubs.dynamicDelivery",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall3.vocalTrackingSubs.vocalLayerFit",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall3.instrumentalStagingSubs.timelineGridCohesion",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.instrumentalStagingSubs.transientPunch",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.instrumentalStagingSubs.melodicStaging",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.instrumentalStagingSubs.instrumentalWarmth",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.lyricalImpactSubs.meaningClarity",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall3.lyricalImpactSubs.clicheAvoidance",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall3.musicTheorySubs.chordDynamics",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.musicTheorySubs.harmonicVariety",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.musicTheorySubs.formAndStructure",85,true,"LIMITED_EVIDENCE",85]
+],parents:{"scores.overallProduction":[85,"PROVISIONAL"],"scores.commercialReadiness":[85,"PROVISIONAL"],"mixQuality.score":[85,"PROVISIONAL"],"performance.vocalScore":[null,"NOT_APPLICABLE"],"performance.instrumentalScore":[85,"PROVISIONAL"],"arrangement.flowScore":[85,"PROVISIONAL"],"lyricalImpact.score":[null,"NOT_APPLICABLE"],"musicTheory.score":[85,"PROVISIONAL"],"subMetricsCall2.artisticAnalysis":[85,"SUPPORTED"],"subMetricsCall2.melodicHooks":[85,"SUPPORTED"],"subMetricsCall2.acousticTension":[85,"SUPPORTED"],"subMetricsCall2.songwritingDensity":[null,"NOT_APPLICABLE"]},card:[100, 100, 100, 74, 94, 100, 100]},
+"Just_Me_and_You_YSS_Report":{rows:[
+["subMetricsCall1.spectralMatch",85,true,"LIMITED_EVIDENCE",88],
+["subMetricsCall1.dynamicVariety",93,true,"MEASURED",85],
+["subMetricsCall1.paletteCohesion",88,true,"SUPPORTED",88],
+["subMetricsCall1.aestheticDesign",90,true,"SUPPORTED",90],
+["subMetricsCall1.spaceAndDensity",85,true,"SUPPORTED",85],
+["subMetricsCall1.mudPrevention",null,false,"DIAGNOSTIC_ONLY",null],
+["subMetricsCall1.sibilanceShaving",85,true,"SUPPORTED",85],
+["subMetricsCall1.lowEndDivision",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.midrangeSpacing",88,true,"SUPPORTED",88],
+["subMetricsCall1.stereoWidth",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.artisticAlignment",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.atmosphericDepth",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.harmonicIntrigue",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.paletteSynergy",85,true,"SUPPORTED",85],
+["subMetricsCall2.melodicHooks.intervalMemory",85,true,"SUPPORTED",85],
+["subMetricsCall2.melodicHooks.syllabicPlacement",85,true,"SUPPORTED",85],
+["subMetricsCall2.acousticTension.dynamicModulation",85,true,"SUPPORTED",85],
+["subMetricsCall2.acousticTension.climaxTrajectory",85,true,"SUPPORTED",85],
+["subMetricsCall2.songwritingDensity.vocalPocketing",85,true,"SUPPORTED",85],
+["subMetricsCall2.songwritingDensity.poeticBrevity",85,true,"SUPPORTED",85],
+["subMetricsCall3.compositionFlowSubs.structuralBuild",90,true,"LIMITED_EVIDENCE",90],
+["subMetricsCall3.compositionFlowSubs.melodicTension",90,true,"LIMITED_EVIDENCE",90],
+["subMetricsCall3.compositionFlowSubs.hookPlacement",88,true,"LIMITED_EVIDENCE",88],
+["subMetricsCall3.compositionFlowSubs.sectionalContrast",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.vocalTrackingSubs.pitchAccuracy",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.vocalTrackingSubs.dynamicDelivery",88,true,"LIMITED_EVIDENCE",88],
+["subMetricsCall3.vocalTrackingSubs.vocalLayerFit",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.instrumentalStagingSubs.timelineGridCohesion",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.instrumentalStagingSubs.transientPunch",93,true,"MEASURED",85],
+["subMetricsCall3.instrumentalStagingSubs.melodicStaging",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.instrumentalStagingSubs.instrumentalWarmth",88,true,"LIMITED_EVIDENCE",88],
+["subMetricsCall3.lyricalImpactSubs.meaningClarity",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.lyricalImpactSubs.clicheAvoidance",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.musicTheorySubs.chordDynamics",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.musicTheorySubs.harmonicVariety",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.musicTheorySubs.formAndStructure",90,true,"LIMITED_EVIDENCE",90]
+],parents:{"scores.overallProduction":[88,"SUPPORTED"],"scores.commercialReadiness":[88,"PROVISIONAL"],"mixQuality.score":[86,"PROVISIONAL"],"performance.vocalScore":[86,"PROVISIONAL"],"performance.instrumentalScore":[88,"PROVISIONAL"],"arrangement.flowScore":[88,"PROVISIONAL"],"lyricalImpact.score":[85,"PROVISIONAL"],"musicTheory.score":[87,"PROVISIONAL"],"subMetricsCall2.artisticAnalysis":[85,"SUPPORTED"],"subMetricsCall2.melodicHooks":[85,"SUPPORTED"],"subMetricsCall2.acousticTension":[85,"SUPPORTED"],"subMetricsCall2.songwritingDensity":[85,"SUPPORTED"]},card:[100, 100, 68, 100, 90, 100, 100]},
+"Two_Lonely_Dogs_MASTER7_YSS_Report (1)":{rows:[
+["subMetricsCall1.spectralMatch",85,true,"SUPPORTED",85],
+["subMetricsCall1.dynamicVariety",85,true,"SUPPORTED",85],
+["subMetricsCall1.paletteCohesion",85,true,"SUPPORTED",85],
+["subMetricsCall1.aestheticDesign",85,true,"SUPPORTED",85],
+["subMetricsCall1.spaceAndDensity",85,true,"SUPPORTED",85],
+["subMetricsCall1.mudPrevention",null,false,"DIAGNOSTIC_ONLY",null],
+["subMetricsCall1.sibilanceShaving",85,true,"SUPPORTED",85],
+["subMetricsCall1.lowEndDivision",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall1.midrangeSpacing",85,true,"SUPPORTED",85],
+["subMetricsCall1.stereoWidth",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.artisticAlignment",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.atmosphericDepth",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.harmonicIntrigue",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.paletteSynergy",85,true,"SUPPORTED",85],
+["subMetricsCall2.melodicHooks.intervalMemory",85,true,"SUPPORTED",85],
+["subMetricsCall2.melodicHooks.syllabicPlacement",85,true,"SUPPORTED",85],
+["subMetricsCall2.acousticTension.dynamicModulation",85,true,"SUPPORTED",85],
+["subMetricsCall2.acousticTension.climaxTrajectory",85,true,"SUPPORTED",85],
+["subMetricsCall2.songwritingDensity.vocalPocketing",85,true,"SUPPORTED",85],
+["subMetricsCall2.songwritingDensity.poeticBrevity",85,true,"SUPPORTED",85],
+["subMetricsCall3.compositionFlowSubs.structuralBuild",85,true,"SUPPORTED",85],
+["subMetricsCall3.compositionFlowSubs.melodicTension",85,true,"SUPPORTED",85],
+["subMetricsCall3.compositionFlowSubs.hookPlacement",null,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.compositionFlowSubs.sectionalContrast",79,true,"SUPPORTED",79],
+["subMetricsCall3.vocalTrackingSubs.pitchAccuracy",85,true,"SUPPORTED",85],
+["subMetricsCall3.vocalTrackingSubs.dynamicDelivery",85,true,"SUPPORTED",85],
+["subMetricsCall3.vocalTrackingSubs.vocalLayerFit",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall3.instrumentalStagingSubs.timelineGridCohesion",85,true,"SUPPORTED",85],
+["subMetricsCall3.instrumentalStagingSubs.transientPunch",85,true,"SUPPORTED",85],
+["subMetricsCall3.instrumentalStagingSubs.melodicStaging",85,true,"SUPPORTED",85],
+["subMetricsCall3.instrumentalStagingSubs.instrumentalWarmth",85,true,"SUPPORTED",85],
+["subMetricsCall3.lyricalImpactSubs.meaningClarity",85,true,"SUPPORTED",85],
+["subMetricsCall3.lyricalImpactSubs.clicheAvoidance",null,true,"LIMITED_EVIDENCE",79],
+["subMetricsCall3.musicTheorySubs.chordDynamics",85,true,"SUPPORTED",85],
+["subMetricsCall3.musicTheorySubs.harmonicVariety",79,true,"SUPPORTED",79],
+["subMetricsCall3.musicTheorySubs.formAndStructure",85,true,"SUPPORTED",85]
+],parents:{"scores.overallProduction":[85,"SUPPORTED"],"scores.commercialReadiness":[null,"PROVISIONAL"],"mixQuality.score":[85,"SUPPORTED"],"performance.vocalScore":[85,"SUPPORTED"],"performance.instrumentalScore":[85,"SUPPORTED"],"arrangement.flowScore":[null,"PROVISIONAL"],"lyricalImpact.score":[null,"PROVISIONAL"],"musicTheory.score":[83,"SUPPORTED"],"subMetricsCall2.artisticAnalysis":[85,"SUPPORTED"],"subMetricsCall2.melodicHooks":[85,"SUPPORTED"],"subMetricsCall2.acousticTension":[85,"SUPPORTED"],"subMetricsCall2.songwritingDensity":[85,"SUPPORTED"]},card:[100, 100, 100, 100, 90, 100, 88]},
+"Two_Lonely_Dogs_MASTER7_YSS_Report":{rows:[
+["subMetricsCall1.spectralMatch",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.dynamicVariety",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.paletteCohesion",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.aestheticDesign",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.spaceAndDensity",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.mudPrevention",null,false,"DIAGNOSTIC_ONLY",null],
+["subMetricsCall1.sibilanceShaving",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.lowEndDivision",null,false,"NOT_APPLICABLE",0],
+["subMetricsCall1.midrangeSpacing",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall1.stereoWidth",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall2.artisticAnalysis.artisticAlignment",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.atmosphericDepth",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.harmonicIntrigue",85,true,"SUPPORTED",85],
+["subMetricsCall2.artisticAnalysis.paletteSynergy",85,true,"SUPPORTED",85],
+["subMetricsCall2.melodicHooks.intervalMemory",85,true,"SUPPORTED",85],
+["subMetricsCall2.melodicHooks.syllabicPlacement",85,true,"SUPPORTED",85],
+["subMetricsCall2.acousticTension.dynamicModulation",85,true,"SUPPORTED",85],
+["subMetricsCall2.acousticTension.climaxTrajectory",85,true,"SUPPORTED",85],
+["subMetricsCall2.songwritingDensity.vocalPocketing",85,true,"SUPPORTED",85],
+["subMetricsCall2.songwritingDensity.poeticBrevity",85,true,"SUPPORTED",85],
+["subMetricsCall3.compositionFlowSubs.structuralBuild",85,true,"SUPPORTED",85],
+["subMetricsCall3.compositionFlowSubs.melodicTension",85,true,"SUPPORTED",85],
+["subMetricsCall3.compositionFlowSubs.hookPlacement",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.compositionFlowSubs.sectionalContrast",85,true,"SUPPORTED",85],
+["subMetricsCall3.vocalTrackingSubs.pitchAccuracy",85,true,"SUPPORTED",85],
+["subMetricsCall3.vocalTrackingSubs.dynamicDelivery",85,true,"SUPPORTED",85],
+["subMetricsCall3.vocalTrackingSubs.vocalLayerFit",85,true,"SUPPORTED",85],
+["subMetricsCall3.instrumentalStagingSubs.timelineGridCohesion",85,true,"SUPPORTED",85],
+["subMetricsCall3.instrumentalStagingSubs.transientPunch",85,true,"SUPPORTED",85],
+["subMetricsCall3.instrumentalStagingSubs.melodicStaging",85,true,"SUPPORTED",85],
+["subMetricsCall3.instrumentalStagingSubs.instrumentalWarmth",85,true,"SUPPORTED",85],
+["subMetricsCall3.lyricalImpactSubs.meaningClarity",85,true,"LIMITED_EVIDENCE",85],
+["subMetricsCall3.lyricalImpactSubs.clicheAvoidance",85,true,"SUPPORTED",85],
+["subMetricsCall3.musicTheorySubs.chordDynamics",85,true,"SUPPORTED",85],
+["subMetricsCall3.musicTheorySubs.harmonicVariety",85,true,"SUPPORTED",85],
+["subMetricsCall3.musicTheorySubs.formAndStructure",85,true,"SUPPORTED",85]
+],parents:{"scores.overallProduction":[85,"PROVISIONAL"],"scores.commercialReadiness":[85,"PROVISIONAL"],"mixQuality.score":[85,"PROVISIONAL"],"performance.vocalScore":[85,"SUPPORTED"],"performance.instrumentalScore":[85,"SUPPORTED"],"arrangement.flowScore":[85,"PROVISIONAL"],"lyricalImpact.score":[85,"PROVISIONAL"],"musicTheory.score":[85,"SUPPORTED"],"subMetricsCall2.artisticAnalysis":[85,"SUPPORTED"],"subMetricsCall2.melodicHooks":[85,"SUPPORTED"],"subMetricsCall2.acousticTension":[85,"SUPPORTED"],"subMetricsCall2.songwritingDensity":[85,"SUPPORTED"]},card:[100, 100, 100, 100, 90, 100, 88]},
+};
+function archivedB2Report(name,version){
+ const record=archivedB2Controls[name],c={calibrationAudit:{version:"measured-scoring-v2",metrics:{},hypotheticalCaps:{}}};
+ if(version)c.calibrationAudit.technicalAuthorityVersion=version;
+ for(const [path,score,applicable,status,proposal] of record.rows){
+  const keys=path.split(".");let node=c;
+  for(const k of keys.slice(0,-1))node=node[k]??={};
+  node[keys.at(-1)]={score,applicable,calibrationAssessmentStatus:status,calibrationProposedScore:proposal};
+  c.calibrationAudit.metrics[path]={originalApplicable:applicable,assessmentStatus:status,proposedScore:proposal};
+ }
+ return c;
+}
+test("all four archived controls retain saved parent scores and availability without reconstructed provider evidence",()=>{
+ for(const [name,record] of Object.entries(archivedB2Controls)){
+  const c=archivedB2Report(name,name.includes("(1)")?TECHNICAL_AUTHORITY_V1:null);
+  const frozen=JSON.stringify(c),parents=getCalibrationParentResults(c);
+  for(const [path,[score,status]] of Object.entries(record.parents)){
+   assert.equal(parents[path].score,score,name+" "+path);
+   assert.equal(parents[path].status,status,name+" "+path);
+  }
+  assert.equal(JSON.stringify(c),frozen);
+ }
+});
+test("archived Two Lonely Dogs B2: 9 of 12 confirmed, 84/84/82 estimates, and separate 88/85/84 headline proposals",()=>{
+ const name="Two_Lonely_Dogs_MASTER7_YSS_Report (1)",record=archivedB2Controls[name];
+ const c=archivedB2Report(name,TECHNICAL_AUTHORITY_V1),frozen=JSON.stringify(c);
+ const parents=getCalibrationParentResults(c);
+ assert.equal(Object.values(parents).filter(p=>p.score!==null).length,9);
+ for(const [path,share,estimate] of [["scores.commercialReadiness",60,84],["arrangement.flowScore",25,84],["lyricalImpact.score",50,82]]){
+  assert.equal(parents[path].score,null);assert.equal(parents[path].uncertainWeight,share);
+  assert.equal(getCalibrationProposal(c,path),estimate);
+  assert.equal(scorePresentationText(getCalibrationMetricPresentation(c,path)),estimate+" (provisional)");
+ }
+ const official={streamingReadiness:null,estimatedSkipRate:null,estimatedCompletionRate:null,sonicSoundprint:85,compositionalDepth:null};
+ const views=computeTechnicalCategoryPresentations(c,official,null,(copy)=>{
+  assert.equal(copy.scores.commercialReadiness,84);assert.equal(copy.lyricalImpact.score,82);
+  return record.card.map(matchPercent=>({matchPercent}));
+ },null);
+ assert.equal(views.streamingReadiness.score,null);assert.equal(views.streamingReadiness.estimate,88);
+ assert.equal(views.structuralEngagement.estimate,85);assert.equal(views.commercialImpact.estimate,84);
+ assert.equal(views.sonicSoundprint.score,85);assert.equal(views.compositionalDepth.score,83);
+ assert.equal(scorePresentationText(views.streamingReadiness),"88 (provisional)");
+ assert.equal(views.estimatedSkipRate.estimate+views.estimatedCompletionRate.estimate,100);
+ assert.equal(JSON.stringify(c),frozen);
+ // The same saved statuses replay through the replacement policy without invented evidence.
+ c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_VERSION;
+ assert.equal(Object.values(getCalibrationParentResults(c)).filter(p=>p.score!==null).length,9);
+ assert.equal(getCalibrationProposal(c,"scores.commercialReadiness"),84);
+});
+test("score presentation distinguishes true zero, unavailable, N/A, and explicitly provisional estimate",()=>{
+ assert.equal(scorePresentationText(scorePresentation(0)),0);
+ assert.equal(scorePresentationValue(scorePresentation(null)),null);
+ assert.equal(scorePresentationText(scorePresentation(null,85)),"85 (provisional)");
+ assert.equal(scorePresentationText(scorePresentation(null,85,"NOT_APPLICABLE")),"N/A");
+ for(const invalid of [NaN,Infinity,-1,101,"85"])assert.equal(scorePresentationValue(scorePresentation(null,invalid)),null);
+});
+test("B2 proposals fail closed on failed calls, mismatched provenance and unresolved conflicts",()=>{
+ const name="Two_Lonely_Dogs_MASTER7_YSS_Report (1)";
+ const path="subMetricsCall3.compositionFlowSubs.hookPlacement";
+ const make=()=>archivedB2Report(name,TECHNICAL_AUTHORITY_VERSION);
+ const c=make();c.subMetricsCall3Failed=true;
+ assert.equal(getCalibrationProposal(c,path),null);assert.equal(getCalibrationProposal(c,"scores.commercialReadiness"),null);
+ const d=make();d.calibrationAudit.metrics[path].proposedScore=93;
+ assert.equal(getCalibrationProposal(d,path),null);assert.equal(getCalibrationParentResults(d)["scores.commercialReadiness"].provisionalDetailEstimate,null);
+ const e=make();e.subMetricsCall3.compositionFlowSubs.hookPlacement.technicalListeningConflict=true;
+ assert.equal(getCalibrationProposal(e,path),null);assert.equal(getCalibrationProposal(e,"arrangement.flowScore"),null);
+ assert.equal(getCalibrationParentResults(e)["arrangement.flowScore"].score,null);
+ assert.equal(getCalibrationParentResults(e)["arrangement.flowScore"].provisionalDetailEstimate,null);
+});
+test("B2 v2 located event evidence and positive 85-level evidence; v1 evidence treatment remains literal",()=>{
+ const path="subMetricsCall3.compositionFlowSubs.hookPlacement";
+ const broad={...strength,location:"entire track"};
+ assert.equal(evaluateListeningCalibration(metric(85,{strengths:[broad]}),()=>true,path).status,"LIMITED_EVIDENCE");
+ assert.equal(evaluateListeningCalibration(metric(85,{strengths:[broad]})).status,"SUPPORTED");
+ assert.equal(evaluateListeningCalibration(metric(85,{strengths:[strength]}),()=>true,path).status,"SUPPORTED");
+ assert.equal(evaluateListeningCalibration(metric(85,{strengths:[],weaknesses:[weakness]}),()=>true,path).status,"LIMITED_EVIDENCE");
+ const c={};initializeCurrentCalibrationAudit(c,true,true);assert.equal(c.calibrationAudit.technicalAuthorityVersion,"auralis-technical-authority-v2");
+ c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_V1;assert.equal(usesTechnicalAuthority(c),true);assert.equal(usesTechnicalAuthorityV2(c),false);
+ c.calibrationAudit.technicalAuthorityVersion="auralis-technical-authority-v99";assert.equal(usesTechnicalAuthority(c),false);
+});
+test("B2 M1 rejects equivalent whole-track locations only for v2 event strengths",()=>{
+ const episodic="subMetricsCall3.compositionFlowSubs.hookPlacement";
+ const sustained="subMetricsCall1.spectralMatch";
+ for(const location of [
+  "entire track","the entire song","the whole recording","across the entire track",
+  "over the whole song","throughout the entire recording","throughout the track",
+  "throughout","across all sections","over the track","song-wide","track-wide",
+  "  Across   THE entire song.  "
+ ]){
+  const m=metric(85,{strengths:[{...strength,location}]});
+  const v2=evaluateListeningCalibration(m,()=>true,episodic);
+  assert.equal(v2.status,"LIMITED_EVIDENCE",location);
+  assert.equal(v2.funnel.strengths.counts.LOCATION,1,location);
+  assert.equal(v2.proposedScore,85,location);
+  assert.equal(evaluateListeningCalibration(m).status,"SUPPORTED",location+" v1");
+  assert.equal(evaluateListeningCalibration(m,()=>true,sustained).status,"SUPPORTED",location+" sustained");
+ }
+ for(const location of [
+  "throughout the second chorus","across the entire first verse","over the last 16 bars",
+  "the whole bridge","00:42–00:58","across the whole song, especially the final chorus"
+ ]){
+  const result=evaluateListeningCalibration(metric(85,{strengths:[{...strength,location}]}),()=>true,episodic);
+  assert.equal(result.status,"SUPPORTED",location);
+  assert.equal(result.funnel.strengths.counts.LOCATION,0,location);
+ }
+});
+test("original technical listening prose remains visible with empty structured findings, not promoted to fact",()=>{
+ const c={mixQuality:{score:85,dominanceIssues:"Boxy low mids and masking in the chorus."},mainFindingsJson:"[]"};
+ initializeCurrentCalibrationAudit(c,true,true);captureTechnicalMainFindings(c);
+ c.mixQuality.dominanceIssues="Measured spectrum facts only";
+ assert.equal(c.calibrationAudit.mainFindingsStatus,"MAIN_FINDINGS_VALID");
+ assert.match(technicalMainNarrativeRows(c).find(x=>x.path==="mixQuality.score").commentary,/Boxy low mids/);
+ assert.deepEqual(c.calibrationAudit.mainFindings,{});
+});
+test("explicit direct-upload routing and localized diagnostic comparisons do not silently substitute genre or score",()=>{
+ const country=directTechnicalReferencePair("COUNTRY"),rock=directTechnicalReferencePair("ROCK");
+ assert.equal(directTechnicalReferencePair("AUTO"),null);assert.equal(directTechnicalReferencePair("country"),null);
+ const folk={genre:"Folk / Singer-Songwriter",subgenre:"Traditional Folk"};
+ assert.equal(selectTechnicalReference(folk,country).family,"COUNTRY");
+ assert.deepEqual(selectTechnicalReference(folk,country).detected,folk);
+ assert.equal(selectTechnicalReference(folk,rock).family,"ROCK");
+ assert.equal(selectTechnicalReference(folk,null).family,"FOLK_ACOUSTIC");
+ const f=phase1eFixture();f.c.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_VERSION;
+ f.c.technicalReferenceSelection=selectTechnicalReference(f.c.vibe,null);
+ assert.equal(finalizeMeasuredScoring(f.c,f.file,f.packet,f.lineage),true);
+ f.c.technicalAuthorityFindings=buildTechnicalAuthorityFindings(f.c,"Localized prominence, not a defect.");
+ const before=JSON.stringify(f.c.measuredScores);
+ assert.ok(technicalSpectralObservationRows(f.c).some(r=>r.includes("vs median")));
+ assert.ok(technicalSpectralObservationRows(f.c).some(r=>r.includes("Localized prominence")));
+ assert.equal(JSON.stringify(f.c.measuredScores),before);
+ f.c.technicalAuthorityFindings.identity="UNAVAILABLE";assert.deepEqual(technicalSpectralObservationRows(f.c),[]);
+});
+
+test("B2 confirmed streaming trace excludes missing scorecard inputs, but separately validated proposal uses the same formula",()=>{
+ const c=archivedB2Report("Two_Lonely_Dogs_MASTER7_YSS_Report (1)",TECHNICAL_AUTHORITY_VERSION);
+ const card=[100,100,100,100,90,100,88].map(matchPercent=>({matchPercent}));
+ const orig=computeStreamingReadinessTrace(c,card,null);
+ assert.equal(orig.final,null);assert.equal(orig.scorecardAvailable,false);
+ const projected=computeTechnicalCategoryPresentations(c,{streamingReadiness:null,estimatedSkipRate:null,estimatedCompletionRate:null,sonicSoundprint:85,compositionalDepth:null},null,()=>card,null);
+ assert.equal(projected.streamingReadiness.estimate,88);
+ c.subMetricsCall3.lyricalImpactSubs.clicheAvoidance.technicalListeningConflict=true;
+ const missing=computeTechnicalCategoryPresentations(c,{streamingReadiness:null,estimatedSkipRate:null,estimatedCompletionRate:null,sonicSoundprint:85,compositionalDepth:null},null,()=>card,null);
+ assert.equal(missing.streamingReadiness.estimate,null);
+ assert.equal(missing.streamingReadiness.status,"UNAVAILABLE");
 });

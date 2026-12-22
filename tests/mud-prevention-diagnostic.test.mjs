@@ -1962,7 +1962,9 @@ test("Production UI housekeeping removes internal test controls and keeps the Mi
   assert.match(expanded,/isMixBalance \? "" : "md:flex-row"/);
   assert.match(expanded,/renderMetricVisualizerFeature\(selectedObj.id, selectedObj.score\)\}\s*\{isMixBalance && renderMetricRoseChart\(\)\}/);
   assert.match(expanded,/\{!isMixBalance && \([\s\S]*?Your A&amp;R Evaluation Summary[\s\S]*?\{renderMetricRoseChart\(\)\}/);
-  assert.match(expanded,/return <RoseChart data=\{visibleRoseData.length > 0 \? visibleRoseData : roseData\} \/>;/);
+  assert.match(expanded,/return visibleRoseData.length>0\?<RoseChart data=\{visibleRoseData\}\/>:<p[^>]*>No applicable sub-parameter scores/);
+  assert.match(display,/if\(item.score===null\)return null;\s*const pathD = getWedgePath/);
+  assert.match(display,/item.score===null\?"Unavailable":item.score\+"%"/);
   assert.match(expanded,/weight: diagnosticMud \? 0 : parsedWeight/);
   assert.match(expanded,/const visibleRoseData = roseData.filter/);
 });

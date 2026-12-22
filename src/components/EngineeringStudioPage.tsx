@@ -1,3 +1,4 @@
+import { technicalSpectralObservationRows } from "../lib/measuredScoring";
 import React, { useState, useEffect, useRef } from "react";
 import FFT from "fft.js";
 import { selectAuralisHybridInputs } from "../lib/mudPreventionDiagnostic";
@@ -703,6 +704,8 @@ const generateHarmonicNodes = () => {
             {/* Right Stage: Interactive Viewer Panel */}
             <div className="lg:col-span-9" id="active-viewport-analyzer-container">
 
+
+              {activeView==="harmonic"&&technicalSpectralObservationRows(critique).length>0&&<details className="mt-3 text-xs text-slate-300"><summary>Local spectral observations and reference comparisons (diagnostic only)</summary>{technicalSpectralObservationRows(critique).map((row,i)=><p key={i}>{row}</p>)}</details>}
 
               {/* VIEW 1: Boston-reference Harmonic Spectral Resolution. The
                   screenshot is the visible specification: ONE measured plot,

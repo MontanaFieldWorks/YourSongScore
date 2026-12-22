@@ -3,7 +3,8 @@ import { motion, AnimatePresence } from "motion/react";
 import { 
   Sparkles, Lightbulb, ArrowRight, X, TrendingUp, CheckCircle2, Activity, Flame, Rabbit, XCircle, Info, Music
 } from "lucide-react";
-import { getGenreLoudnessBucket, getEchoNestTier, computeEchoNestScorecard, computeCategoryScores } from "./CritiqueDisplay";
+import { getGenreLoudnessBucket, getEchoNestTier, computeReportEchoNestScorecard, computeCategoryScores, computeCategoryPresentations } from "./CritiqueDisplay";
+import { scorePresentationValue } from "../lib/scoringCalibration";
 import { CritiqueData, TrackInfo } from "../types";
 import { describeTechnicalReferenceSelection } from "../lib/measuredScoring";
 import { selectAuralisHybridInputs } from "../lib/mudPreventionDiagnostic";
@@ -18,7 +19,7 @@ interface CritiqueSummaryProps {
 export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, onClear }: CritiqueSummaryProps) {
   // State for tracking open explanatory banners
   const [openExplanations, setOpenExplanations] = useState<Record<string, boolean>>({});
-  const [animatedScores, setAnimatedScores] = useState<number[]>([0, 0, 0, 0]);
+  const [animatedScores, setAnimatedScores] = useState<(number|null)[]>([null, null, null, null]);
   const [isRevealed, setIsRevealed] = useState(false);
   const [imageError, setImageError] = useState(false);
   const animationRefs = useRef<(number | null)[]>([null, null, null, null]);
@@ -41,11 +42,12 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
 
   // Dynamic values for Section 1 (Skip & Playout) - real formula matching CritiqueDisplay.tsx exactly
   const categoryScores=computeCategoryScores(critique);
+  const presentations=computeCategoryPresentations(critique,categoryScores);
   const sel=selectAuralisHybridInputs(critique.auralisNarrativeMeasurements,critique.liveMetrics);
-  const skipRate=categoryScores.estimatedSkipRate;
-  const skipRateText=skipRate===null?"UNAVAILABLE":skipRate<=20?"EXCELLENT":skipRate<=32?"OPTIMAL":"CRITICAL";
-  const completionRate=categoryScores.estimatedCompletionRate;
-  const completionRateText=completionRate===null?"UNAVAILABLE":completionRate>=75?"OPTIMIZED":completionRate>=60?"STANDARD":"LOW";
+  const skipRate=scorePresentationValue(presentations.estimatedSkipRate);
+  const skipRateText=presentations.estimatedSkipRate.status==="PROVISIONAL"?"PROVISIONAL":skipRate===null?"UNAVAILABLE":skipRate<=20?"EXCELLENT":skipRate<=32?"OPTIMAL":"CRITICAL";
+  const completionRate=scorePresentationValue(presentations.estimatedCompletionRate);
+  const completionRateText=presentations.estimatedCompletionRate.status==="PROVISIONAL"?"PROVISIONAL":completionRate===null?"UNAVAILABLE":completionRate>=75?"OPTIMIZED":completionRate>=60?"STANDARD":"LOW";
 
   // Dynamic values for Section 2 (Loudness Assessment)
   const lufsRaw = sel.integratedLufs.value;
@@ -61,7 +63,8 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
   const lufsArrow = (lufsRaw !== undefined && lufsRaw < loudnessBucket.lufsMin) ? "▼" : "▲";
   const lraArrow = (lraRaw !== undefined && lraRaw < loudnessBucket.lraMin) ? "▼" : "▲";
 
-  const echoNestData = computeEchoNestScorecard(critique);
+  const reportScorecard=computeReportEchoNestScorecard(critique,categoryScores);
+  const echoNestData = reportScorecard.rows;
   const timbralScore = critique.liveMetrics?.calculatedTimbralConsistencyScore;
   const timbralMatch = timbralScore !== undefined ? (timbralScore >= 70 ? 100 : Math.max(0, timbralScore)) : null;
   const echoNestDisplayItems = [
@@ -69,10 +72,6 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
     ...(timbralScore !== undefined ? [{ label: "Timbre Clarity", value: Math.round(timbralScore), min: 70, max: 100, matchPercent: timbralMatch }] : [])
   ];
 
-  // Dynamic values for Right-Column ring scores
-  const scoreStreamingReadiness = categoryScores.streamingReadiness;
-  const scoreSonicSoundprint = categoryScores.sonicSoundprint;
-  const scoreCompositionalDepth = categoryScores.compositionalDepth;
 
   // Custom function to get dynamically calculated heights for Section 4 (6-band chart)
   const getBandHeight = (bandEnergy: number | undefined, defaultHeight: number) => {
@@ -108,7 +107,8 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
   const categories = [
     {
       title: "STREAMING READINESS",
-      score: scoreStreamingReadiness,
+      score: scorePresentationValue(presentations.streamingReadiness),
+      status: presentations.streamingReadiness.status,
       desc: "Commercial impact, streaming alignment, algorithmic sandbox, and streaming services find, categorize, and promote your song.",
       glowColor: "rgba(34, 211, 238, 0.6)",
       strokeColor: "#22d3ee",
@@ -118,7 +118,8 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
     },
     {
       title: "SONIC SOUNDPRINT",
-      score: scoreSonicSoundprint,
+      score: scorePresentationValue(presentations.sonicSoundprint),
+      status: presentations.sonicSoundprint.status,
       desc: "Engineering studio, production quality, and technical diagnostic blueprint of your mix sounds finished and competitive.",
       glowColor: "rgba(52, 211, 153, 0.6)",
       strokeColor: "#34d399",
@@ -128,7 +129,8 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
     },
     {
       title: "STRUCTURAL ENGAGEMENT",
-      score: scoreCompositionalDepth,
+      score: scorePresentationValue(presentations.structuralEngagement),
+      status: presentations.structuralEngagement.status,
       desc: "Pacing, dynamic build, and energy trajectory — the retention dynamics that keep listeners and algorithms engaged.",
       glowColor: "rgba(192, 132, 252, 0.6)",
       strokeColor: "#c084fc",
@@ -138,7 +140,8 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
     },
     {
       title: "COMPOSITIONAL DEPTH",
-      score: critique?.musicTheory?.score ?? 75,
+      score: scorePresentationValue(presentations.compositionalDepth),
+      status: presentations.compositionalDepth.status,
       desc: "Harmonic craft, lyrical originality, and artistic sophistication — for your own growth as a songwriter, not for algorithmic favor.",
       glowColor: "rgba(245, 158, 11, 0.6)",
       strokeColor: "#f59e0b",
@@ -152,7 +155,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
   // Reset reveal state if a new critique is loaded
   useEffect(() => {
     setIsRevealed(false);
-    setAnimatedScores([0, 0, 0, 0]);
+    setAnimatedScores([null, null, null, null]);
   }, [critique]);
 
   useEffect(() => {
@@ -161,6 +164,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
     const duration = 2000;
     const timeoutIds: ReturnType<typeof setTimeout>[] = [];
     categories.forEach((cat, i) => {
+      if(cat.score===null)return;
       const startDelay = i * 750;
       const timeoutId = setTimeout(() => {
         const startTime = Date.now();
@@ -567,6 +571,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
 
               {/* Scorecard metrics list */}
               <div className="flex flex-col gap-[3px] bg-black/40 border border-white/5 rounded-xl px-3 pt-[3px] pb-1">
+                {reportScorecard.status!=="SUPPORTED"&&<p className="text-xs text-slate-400">{reportScorecard.status} algorithmic comparison</p>}
                 {Array.from({ length: Math.ceil(echoNestDisplayItems.length / 2) }).map((_, rowIdx) => {
                   const itemA = echoNestDisplayItems[rowIdx * 2];
                   const itemB = echoNestDisplayItems[rowIdx * 2 + 1];
@@ -779,7 +784,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
                   const radius = 52;
                   const strokeWidth = 5.25;
                   const circumference = 2 * Math.PI * radius;
-                  const strokeDashoffset = isRevealed 
+                  const strokeDashoffset = isRevealed && animatedScores[i]!==null
                     ? circumference - (animatedScores[i] / 100) * circumference
                     : circumference;
                   
@@ -851,7 +856,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
                         {/* Center number */}
                         <div className="absolute inset-0 flex items-center justify-center">
                           {isRevealed && (
-                            <span className="font-['Inter'] text-[40px] font-bold text-white">{animatedScores[i]}</span>
+                            <span className="font-['Inter'] text-[40px] font-bold text-white">{animatedScores[i]??"—"}</span>
                           )}
                         </div>
                       </div>
@@ -878,6 +883,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
                           }}
                         >
                           {cat.title}
+                          {cat.status!=="SUPPORTED"&&<small className="block text-[10px] text-slate-300">{cat.status==="NOT_APPLICABLE"?"N/A":cat.status}</small>}
                         </div>
                         {(cat as any).notScored && (
                           <p 

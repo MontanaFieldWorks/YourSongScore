@@ -14,8 +14,8 @@ const STAGE3D1_AURALIS_EVIDENCE_ENABLED = true;
 // Recording-specific scoring authorization has been retired from production.
 import { analyzeAudioBufferInWorker, analyzeEngineeringDiagnosticsInWorker } from "./lib/batchAudioWorker";
 import { computeMixBalanceScore, isMudDiagnosticCritique, markMudPreventionDiagnosticOnly, prepareAuralisEngineeringEvidence, classifyAuralisExecution, resolveAuralisExecutionForReport } from "./lib/mudPreventionDiagnostic";
-import { finalizeMeasuredScoring, buildTechnicalAuthorityFindings, applyTechnicalAuthorityNarratives } from "./lib/measuredScoring";
-import { isMeasuredScoringPolicy, usesTechnicalAuthority, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
+import { finalizeMeasuredScoring, buildTechnicalAuthorityFindings, applyTechnicalAuthorityNarratives, directTechnicalReferencePair } from "./lib/measuredScoring";
+import { isMeasuredScoringPolicy, usesTechnicalAuthority, usesTechnicalAuthorityV2, isFrozenCalibrationReport, usesEvidenceCalibration, inactiveV2Ceiling, captureCalibrationStage, recordCalibrationCap, getCalibrationDynamicsCaps, summarizeCalibrationParents } from "./lib/scoringCalibration";
 import { captureA2BeforeClient, captureA2AfterClient, captureA2BrowserUnavailable, captureA2SpectralAfterBrowserMix, captureA2SpectralAfterFinish } from "./lib/a2ScoringProvenance";
 
 // Runs the new, validated essentia.js key detection and overwrites the old,
@@ -103,6 +103,10 @@ export default function App() {
   }, []);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [directTechnicalReference,setDirectTechnicalReference]=useState("AUTO");
+  const [technicalAuthorityV2,setTechnicalAuthorityV2]=useState(false);
+  useEffect(()=>{let active=true;fetch("/api/config-status").then(r=>r.ok?r.json():null).then(c=>{if(active)setTechnicalAuthorityV2(c?.technicalAuthorityV2===true);}).catch(()=>{});return ()=>{active=false;};},[]);
+  useEffect(()=>{setDirectTechnicalReference("AUTO");},[selectedFile]);
   const [localFileBlobUrl, setLocalFileBlobUrl] = useState<string | null>(null);
   const [spotifyUrl, setSpotifyUrl] = useState("");
   const [selectedSampleId, setSelectedSampleId] = useState<string | undefined>(undefined);
@@ -475,7 +479,8 @@ export default function App() {
 
   const completeMeasuredScoring=(critique:CritiqueData,file:File|null,packet:unknown,lineage:unknown,profile?:SonicLensSavedMasterEqProfile|null)=>{
     if(finalizeMeasuredScoring(critique,file,packet,lineage)){
-      if(usesTechnicalAuthority(critique)){
+      if(usesTechnicalAuthorityV2(critique))return critique;
+    if(usesTechnicalAuthority(critique)){
         const geometry=validateAuralisNarrativeMeasurements(critique.auralisNarrativeMeasurements);
         const findings=buildTechnicalAuthorityFindings(critique,geometry&&profile?describeLocalSpectralProminence(profile,geometry):null);
         if(findings){applyTechnicalAuthorityNarratives(critique,findings);critique.technicalAuthorityFindings=findings;}
@@ -1378,9 +1383,10 @@ export default function App() {
     formData.append("titleSource",titleSource);
     if (extractedArtist) formData.append("metaArtist", extractedArtist);
     if (extractedGenre) formData.append("metaGenre", extractedGenre);
-    if(!a2PilotEnabled&&genreMode==="manual"&&selectedMainGenre&&selectedSubGenre){
-      formData.append("technicalReferenceGenre",selectedMainGenre);
-      formData.append("technicalReferenceSubgenre",selectedSubGenre);
+    const directReference=technicalAuthorityV2&&!a2PilotEnabled?directTechnicalReferencePair(directTechnicalReference):null;
+    if(directReference){
+      formData.append("technicalReferenceGenre",directReference.genre);
+      formData.append("technicalReferenceSubgenre",directReference.subgenre);
     }
 
     // Compute the validated key BEFORE server analysis so Music Theory uses the same
@@ -3576,6 +3582,14 @@ export default function App() {
                         selectedFile={selectedFile}
                       />
                       
+                      {selectedFile && technicalAuthorityV2 && !a2PilotEnabled && (
+                        <label className="text-xs text-slate-300 flex flex-col gap-2">Auralis technical reference (independent of detected artistic genre)
+                          <select className="bg-[#12141A] border border-white/10 rounded-xl p-2" value={directTechnicalReference} disabled={loading} onChange={e=>setDirectTechnicalReference(e.target.value)}>
+                            <option value="AUTO">Automatic — detected family</option><option value="ROCK">Rock — approved reference family</option><option value="COUNTRY">Country — approved reference family</option>
+                          </select>
+                          <span>Selection sets the reference family used for measured Spectral Match, Dynamic Variety and Transient Punch when eligible; it does not change detected artistic genre. Unsupported automatic families remain unscored.</span>
+                        </label>
+                      )}
                       {selectedFile && (
                         <div className="bg-[#0A0B0E] rounded-2xl p-4 border border-blue-500/10 flex flex-col gap-4 text-left mt-2 animate-fadeIn">
                           <span className="text-[10px] uppercase font-mono font-bold tracking-widest text-[#3B82F6]/90 flex items-center gap-1.5 border-b border-white/5 pb-2">
