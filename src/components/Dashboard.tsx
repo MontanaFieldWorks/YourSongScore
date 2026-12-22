@@ -15,7 +15,9 @@ import {
 import { StoredTrack, UserProfile, CritiqueData, InternalBatchResult } from "../types";
 import { decodeAudioUrl, analyzeAudioBuffer } from "../lib/liveAudioAnalyzer";
 import { saveLocalFile } from "../lib/localFileCache";
-import CritiqueDisplay, { computeCategoryScores } from "./CritiqueDisplay";
+import CritiqueDisplay, { computeCategoryScores, computeCategoryPresentations } from "./CritiqueDisplay";
+import { completeLockerUrlReport } from "../lib/measuredScoring";
+import { usesEvidenceCalibration, getLockerScorePresentations, lockerScoreText, confirmedProductionAverage } from "../lib/scoringCalibration";
 import { buildStoredZip } from "../lib/zipStore";
 
 // Existing helper representing analyzeAudioFile
@@ -746,6 +748,9 @@ export default function Dashboard({
         return;
       }
       
+      // Fresh expanded reports from the old URL fallback must finalize before
+      // deriving or persisting headline metrics; no URL can prove upload binding.
+      completeLockerUrlReport(finalCritique,liveMetrics);
       const updatedTrack: StoredTrack = {
         ...track,
         status: "analyzed",
@@ -795,22 +800,13 @@ export default function Dashboard({
   };
 
   const loadReport = (track: StoredTrack, destination: "summary" | "critique" = "summary") => {
-    let critiqueToUse = track.critique;
+    const critiqueToUse = track.critique;
 
-    // Robust self-healing fallback: if track is analyzed but lacks a critique field (due to pruning or sync limits), 
-    // recreate it on the fly using stored metrics so the Scoreboard metrics and Report details align perfectly!
+    // Keep recorded headline values in the table, but never reconstruct a
+    // real saved analysis from unrelated sample data when the report is missing.
     if (!critiqueToUse && track.status === "analyzed") {
-      critiqueToUse = MOCK_GENERATED_CRITIQUE_TEMPLATE(track.name, track.format, (track as any).metaGenre);
-      
-      if (track.metrics) {
-        if (critiqueToUse.scores) {
-          critiqueToUse.scores.overallProduction = track.metrics.overall;
-        }
-        if (critiqueToUse.mixQuality) {
-          critiqueToUse.mixQuality.score = track.metrics.mix;
-        }
-
-      }
+      setErrorMsg("The saved detailed report is unavailable. Recorded Locker scores have not been changed.");
+      return;
     }
 
     if (critiqueToUse) {
@@ -931,6 +927,12 @@ export default function Dashboard({
 
   // Divide tracks into categories
   const analyzedTracks = tracks.filter((t) => t.status === "analyzed");
+  const lockerViews:Map<string,ReturnType<typeof getLockerScorePresentations>> = React.useMemo(()=>new Map(tracks.filter(t=>t.status==="analyzed").map(track=>{
+    const critique=track.critique;
+    const presentations=usesEvidenceCalibration(critique)?computeCategoryPresentations(critique):undefined;
+    return [track.id,getLockerScorePresentations(critique,track.metrics,presentations)] as const;
+  })),[tracks]);
+  const averageProduction=confirmedProductionAverage(Array.from(lockerViews.values(),view=>view.production));
   const pendingTracks = tracks.filter((t) => t.status === "pending_analysis");
   const selectedBatchCount = internalBatchResults.filter(
     (result) => result.status === "complete" && result.selected && result.critique && result.trackInfo
@@ -1323,10 +1325,10 @@ export default function Dashboard({
                 <div className="bg-gradient-to-r from-blue-950/20 to-indigo-950/20 rounded-2xl border border-blue-500/10 p-3 flex justify-between items-center text-xs text-slate-300 font-medium">
                   <span className="flex items-center gap-1.5 leading-none">
                     <Gauge className="w-4 h-4 text-blue-400" />
-                    <span>Average Production Score</span>
+                    <span>Average Confirmed Production Score</span>
                   </span>
                   <span className="font-mono text-sm font-bold text-blue-400">
-                    {Math.round(analyzedTracks.reduce((acc, t) => acc + (t.metrics?.overall || 0), 0) / analyzedTracks.length)}%
+                    {averageProduction===null?"—":averageProduction+"%"}
                   </span>
                 </div>
               )}
@@ -1550,7 +1552,7 @@ export default function Dashboard({
                         <th className="p-3 font-semibold">Song Info</th>
                         <th className="p-3 text-center font-semibold">Streaming</th>
                         <th className="p-3 text-center font-semibold hidden md:table-cell">Sonic</th>
-                        <th className="p-3 text-center font-semibold hidden md:table-cell">Depth</th>
+                        <th className="p-3 text-center font-semibold hidden md:table-cell">Structure</th>
                         <th className="p-3 text-right font-semibold">Action</th>
                       </tr>
                     </thead>
@@ -1632,12 +1634,12 @@ export default function Dashboard({
                             </div>
                           </td>
                           <td className="p-3 text-center">
-                            <span className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-400 block w-10 mx-auto">
-                              {track.metrics?.streamingReadiness}%
+                            <span className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-400 inline-block mx-auto">
+                              {lockerScoreText(lockerViews.get(track.id)!.streamingReadiness)}
                             </span>
                           </td>
-                          <td className="p-3 text-center font-mono text-slate-300 font-bold hidden md:table-cell">{track.metrics?.sonicSoundprint}%</td>
-                          <td className="p-3 text-center font-mono text-slate-300 font-bold hidden md:table-cell">{track.metrics?.compositionalDepth}%</td>
+                          <td className="p-3 text-center font-mono text-slate-300 font-bold hidden md:table-cell">{lockerScoreText(lockerViews.get(track.id)!.sonicSoundprint)}</td>
+                          <td className="p-3 text-center font-mono text-slate-300 font-bold hidden md:table-cell">{lockerScoreText(lockerViews.get(track.id)!.structuralEngagement)}</td>
                           <td className="p-3 text-right">
                             <div className="flex items-center justify-end gap-1.5 w-full">
                               <button

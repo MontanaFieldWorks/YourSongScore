@@ -1486,7 +1486,7 @@ test("B2 confirmed streaming trace excludes missing scorecard inputs, but separa
 // The latest retry workbook (no space before "(1)") contains 34 scored
 // proposals, all 85, and 16 Call 3 confidence rejections. No raw confidence
 // enum or original provider audio is recoverable; do not reconstruct it.
-import { completeMeasuredReport, applyReportGenreSelection } from "../src/lib/measuredScoring.ts";
+import { completeMeasuredReport, applyReportGenreSelection, completeLockerUrlReport } from "../src/lib/measuredScoring.ts";
 import { computeTechnicalStreamingView, computeEchoNestScorecard, getStreamingReadinessLineageRows } from "../src/lib/sourceVerificationDiagnostics.ts";
 import { getSubgenreProfile } from "../src/data/musicData.ts";
 import { TECHNICAL_CALL3_EVIDENCE_PROMPT } from "../src/lib/scoringCalibration.ts";
@@ -1565,7 +1565,7 @@ test("B2 explicit reference affects measured family only; actual finalization pr
  const f=retryB2Fixture();const c=f.c;
  const detected={genre:"Folk / Singer-Songwriter",subgenre:"Traditional Folk",commercialViability:"Original artistic narrative"};
  c.vibe=detected;c.technicalReferenceSelection=selectTechnicalReference(detected,directTechnicalReferencePair("COUNTRY"));
- const routed=applyReportGenreSelection(c,directTechnicalReferencePair("COUNTRY"));
+ const routed=applyReportGenreSelection(c,null);
  assert.equal(routed,c);
  const before=JSON.stringify(detected);
  assert.equal(completeMeasuredReport(routed,f.file,f.packet,f.lineage),true);
@@ -1681,4 +1681,143 @@ test("B2 confirmed report lane and commercial aggregate use the actual same inpu
  const exported=getStreamingReadinessLineageRows(c,getSubgenreProfile(c.vibe.genre,c.vibe.subgenre),card.rows,{streamingReadiness:card.trace.final},null,card);
  assert.equal(exported.find(x=>x.field==="Diagnostic arithmetic parity").value,"MATCH");
  assert.equal(exported.find(x=>x.field==="Confirmed Streaming Readiness").value,"87");
+});
+
+
+// PR #151 independent-review corrections: exercise the production helpers
+// with archived assessed data and synthetic identity only (no audio/provider).
+import { getLockerScorePresentations, lockerScoreText, confirmedProductionAverage, getConfirmedMoodTags } from "../src/lib/scoringCalibration.ts";
+test("PR151 fresh explicit artistic genre is independent of selected measured family and saved genre never changes",async()=>{
+ const f=retryB2Fixture(),c=f.c;
+ const detected={genre:"Folk / Singer-Songwriter",subgenre:"Traditional Folk",commercialViability:"Original artistic narrative"};
+ c.vibe=detected;c.technicalReferenceSelection=selectTechnicalReference(detected,directTechnicalReferencePair("COUNTRY"));
+ const original=JSON.stringify(c);
+ const manual={genre:"Rock",subgenre:"Heritage Rock / Mainstream Rock"};
+ const routed=applyReportGenreSelection(c,manual);
+ assert.notEqual(routed,c);
+ assert.equal(JSON.stringify(c),original);
+ assert.deepEqual(routed.vibe,{...detected,...manual});
+ assert.deepEqual(routed.technicalReferenceSelection,c.technicalReferenceSelection);
+ assert.equal(completeMeasuredReport(routed,f.file,f.packet,f.lineage),true);
+ assert.equal(routed.measuredScores.family,"COUNTRY");
+ assert.deepEqual(Object.values(routed.measuredScores.metrics).map(x=>x.finalContribution),[88,93,93]);
+ assert.equal(routed.technicalReferenceSelection.detected.genre,detected.genre);
+ const card=computeTechnicalStreamingView(routed,computeEchoNestScorecard,null,true);
+ assert.equal(card.status,"PROVISIONAL");
+ assert.equal(card.copy.vibe.genre,manual.genre);
+ assert.equal(card.rows[0].min,Math.round(getSubgenreProfile(manual.genre,manual.subgenre).danceMin*100));
+ const saved=JSON.stringify(routed);
+ assert.equal(applyReportGenreSelection(routed,directTechnicalReferencePair("COUNTRY")),routed);
+ assert.equal(JSON.stringify(routed),saved);
+ // Earlier technical policy keeps its original fresh routing.
+ const old=structuredClone(c);old.calibrationAudit.technicalAuthorityVersion=TECHNICAL_AUTHORITY_V1;
+ assert.equal(applyReportGenreSelection(old,manual).vibe.genre,"Country");
+ const app=await readFile("src/App.tsx","utf8");
+ assert.match(app,/onLoadCritique=\{\(crit, tInfo, destination\)[\s\S]*?setCritiqueResult\(\{ critique: crit, trackInfo: tInfo \}\)/);
+ assert.doesNotMatch(app,/applyGenreOverride\(crit\)/);
+});
+
+test("PR151 Locker uses actual provisional and withheld report lanes, not stale stored headline scores",()=>{
+ const f=retryB2Fixture();completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c,before=JSON.stringify(c);
+ const official={streamingReadiness:null,estimatedSkipRate:null,estimatedCompletionRate:null,sonicSoundprint:null,compositionalDepth:null};
+ const views=computeTechnicalCategoryPresentations(c,official,null,computeEchoNestScorecard,null);
+ const stored={overall:99,streamingReadiness:91,sonicSoundprint:92,compositionalDepth:93};
+ const locker=getLockerScorePresentations(c,stored,views);
+ assert.equal(lockerScoreText(locker.streamingReadiness),"87% (provisional)");
+ assert.equal(lockerScoreText(locker.sonicSoundprint),"85% (provisional)");
+ assert.equal(lockerScoreText(locker.structuralEngagement),"85% (provisional)");
+ assert.equal(lockerScoreText(locker.production),"85%");
+ assert.equal(lockerScoreText(getLockerScorePresentations(c,stored).streamingReadiness),"—");
+ const conflicted=structuredClone(c);conflicted.subMetricsCall3.compositionFlowSubs.hookPlacement.technicalListeningConflict=true;
+ const invalidViews=computeTechnicalCategoryPresentations(conflicted,official,null,computeEchoNestScorecard,null);
+ assert.equal(lockerScoreText(getLockerScorePresentations(conflicted,stored,invalidViews).streamingReadiness),"—");
+ assert.equal(JSON.stringify(c),before);
+ const old=getLockerScorePresentations({vibe:{genre:"Rock"},scores:{overallProduction:0}},{overall:0,streamingReadiness:0,sonicSoundprint:null,compositionalDepth:NaN});
+ assert.equal(lockerScoreText(old.streamingReadiness),"0%");
+ assert.equal(lockerScoreText(old.sonicSoundprint),"—");
+ assert.equal(lockerScoreText(old.structuralEngagement),"—");
+ const missing=getLockerScorePresentations(null,stored);
+ assert.equal(lockerScoreText(missing.streamingReadiness),"91%");
+ assert.equal(missing.production.score,null);
+});
+
+test("PR151 confirmed-only Locker production average includes real zero, excludes provisional or unavailable and no-report rows",()=>{
+ const f=retryB2Fixture();completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c;
+ const supported=getLockerScorePresentations(c,{overall:99}).production;
+ assert.equal(supported.score,85);assert.equal(supported.status,"SUPPORTED");
+ const provisional=structuredClone(c);provisional.subMetricsCall1.aestheticDesign.score=null;provisional.subMetricsCall1.aestheticDesign.calibrationAssessmentStatus="LIMITED_EVIDENCE";provisional.calibrationAudit.metrics["subMetricsCall1.aestheticDesign"].assessmentStatus="LIMITED_EVIDENCE";
+ const weak=getLockerScorePresentations(provisional,{overall:99}).production;
+ // Explicitly uncertain weight is 40% for this production parent.
+ assert.equal(weak.score,null);assert.equal(weak.estimate,85);assert.equal(weak.status,"PROVISIONAL");
+ const unreported=getLockerScorePresentations(null,{overall:95}).production;
+ const zero=getLockerScorePresentations({vibe:{},scores:{overallProduction:0}},{overall:0}).production;
+ const missingLegacy=getLockerScorePresentations({vibe:{}},{overall:75}).production;
+ assert.equal(missingLegacy.score,null);
+ assert.equal(confirmedProductionAverage([supported,weak,zero,unreported,missingLegacy,scorePresentation(null),scorePresentation(98,null,"PROVISIONAL")]),43);
+ assert.equal(confirmedProductionAverage([weak,unreported,scorePresentation(null)]),null);
+ assert.equal(confirmedProductionAverage([zero]),0);
+});
+
+test("PR151 mood-tag heuristic uses only actual confirmed inputs, never defaults or provisional labels copied as tags",async()=>{
+ const f=retryB2Fixture();completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c,before=JSON.stringify(c);
+ assert.deepEqual(getConfirmedMoodTags(c),[]);
+ assert.equal(JSON.stringify(c),before);
+ // Synthetic supported details, not a reconstruction of the actual retry.
+ const supported=structuredClone(c);
+ for(const [path,row] of Object.entries(supported.calibrationAudit.metrics)){
+  if(row.assessmentStatus!=="LIMITED_EVIDENCE")continue;
+  const metric=path.split(".").reduce((o,k)=>o[k],supported);
+  metric.score=85;metric.calibrationAssessmentStatus=row.assessmentStatus="SUPPORTED";
+ }
+ assert.deepEqual(getConfirmedMoodTags(supported),["Euphoric Cheer","Uplifting Vibe","Vibrant Energetic Mood","Bright Chord Sequence"]);
+ const legacy={musicTheory:{score:90},lyricalImpact:{score:90},scores:{overallProduction:90,commercialReadiness:90}};
+ assert.deepEqual(getConfirmedMoodTags(legacy),["Euphoric Cheer","Uplifting Vibe","Vibrant Energetic Mood","Bright Chord Sequence"]);
+ for(const key of ["overallProduction","commercialReadiness"]){
+  const missing=structuredClone(legacy);missing.scores[key]=null;assert.deepEqual(getConfirmedMoodTags(missing),[]);
+ }
+ assert.deepEqual(getConfirmedMoodTags({...legacy,lyricalImpact:{score:90,applicable:false}}),[]);
+ assert.deepEqual(getConfirmedMoodTags({...legacy,musicTheory:{score:Infinity}}),[]);
+ assert.deepEqual(getConfirmedMoodTags({musicTheory:{score:0},lyricalImpact:{score:0},scores:{overallProduction:0,commercialReadiness:0}}),["Lyrical Melancholy","Introspective & Somber","Nocturnal Nostalgia","Bittersweet Tone"]);
+ for(const [file,report] of [["CritiqueDisplay","critique"],["MetaDataGenerator","localCritique"],["UsefulToolsPage","critique"]]){
+  const source=await readFile("src/components/"+file+".tsx","utf8");
+  const tags=source.slice(source.indexOf("const getGeneratedKeywords ="),source.indexOf("const getGeneratedKeywords =")+6000);
+  assert.ok(tags.includes("getConfirmedMoodTags("+report+")"));
+  assert.doesNotMatch(tags,/const overallProductionVal = .*\?\? 75/);
+ }
+});
+
+test("PR151 legacy Locker URL fallback completes only fresh expanded reports, without source identity or additional provider work",async()=>{
+ const f=retryB2Fixture(),c=f.c;
+ delete c.auralisNarrativeMeasurements;
+ c.technicalReferenceSelection=selectTechnicalReference(c.vibe,null);
+ c.measuredScoringCandidate=buildMeasuredCandidate(c.vibe,null,null,false,null,"measured-scoring-v2");
+ const live={calculatedStereoCorrelation:.42};
+ assert.equal(completeLockerUrlReport(c,live),true);
+ assert.equal(c.liveMetrics,live);
+ assert.equal(c.calibrationAudit.technicalFinalization,"COMPLETE_R1");
+ assert.equal(c.measuredScoringCandidate,undefined);
+ assert.equal(c.measuredScores.identity,"UNAVAILABLE");
+ assert.equal(c.technicalAuthorityFindings.source,"UNAVAILABLE");
+ assert.deepEqual(c.technicalAuthorityFindings.localizedDepartures,[]);
+ assert.equal(c.measuredScores.metrics.transientPunch.finalContribution,null);
+ assert.equal(c.scores.commercialReadiness,null);
+ assert.equal(c.calibrationAudit.parentResults["scores.commercialReadiness"].score,null);
+ const frozen=JSON.stringify(c);
+ assert.equal(completeLockerUrlReport(c,{calculatedStereoCorrelation:.95}),false);
+ assert.equal(JSON.stringify(c),frozen);
+ const off=retryB2Fixture().c;delete off.calibrationAudit.technicalAuthorityVersion;
+ const old=JSON.stringify(off);assert.equal(completeLockerUrlReport(off,live),false);assert.equal(JSON.stringify(off),old);
+ const source=await readFile("src/components/Dashboard.tsx","utf8");
+ assert.match(source,/completeLockerUrlReport\(finalCritique,liveMetrics\);[\s\S]*?metrics: computeCategoryScores\(finalCritique\)[\s\S]*?await saveUserTrack\(updatedTrack\)/);
+ assert.match(source,/computeCategoryPresentations\(critique\)/);
+ assert.match(source,/getLockerScorePresentations\(critique,track.metrics,presentations\)/);
+ assert.match(source,/confirmedProductionAverage\(Array.from\(lockerViews.values\(\),view=>view.production\)\)/);
+ for(const key of ["streamingReadiness","sonicSoundprint","structuralEngagement"])assert.ok(source.includes("lockerScoreText(lockerViews.get(track.id)!."+key+")"));
+ assert.doesNotMatch(source,/metrics\?\.overall \|\| 0/);
+ assert.match(source,/if \(!critiqueToUse && track.status === "analyzed"\) \{[\s\S]*?setErrorMsg\("The saved detailed report is unavailable\.[^]*?return;/);
+ const doc=await readFile("README.md","utf8");
+ assert.match(doc,/MANUAL_OVERRIDE.*SCORE_DERIVED_FLOW.*lineage-label correction/);
 });

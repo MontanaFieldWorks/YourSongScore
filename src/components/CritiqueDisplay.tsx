@@ -6,7 +6,7 @@ import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
 import { describeEncodingDisclosure, describeTechnicalReferenceSelection, technicalSpectralObservationRows } from "../lib/measuredScoring";
-import { isMeasuredScoringPolicy, getMeasuredCompositeShares, getMeasuredParentChanges, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning, getCalibrationMetricPresentation, scorePresentation, scorePresentationText, scorePresentationValue, technicalMainNarrativeRows, describeEvidenceCommercialImpact, usesTechnicalAuthority, usesTechnicalAuthorityV2, type ScorePresentation } from "../lib/scoringCalibration";
+import { isMeasuredScoringPolicy, getMeasuredCompositeShares, getMeasuredParentChanges, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning, getCalibrationMetricPresentation, scorePresentation, scorePresentationText, scorePresentationValue, technicalMainNarrativeRows, describeEvidenceCommercialImpact, usesTechnicalAuthority, usesTechnicalAuthorityV2, type ScorePresentation, getConfirmedMoodTags } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows, computeStreamingReadinessTrace, computeTechnicalCategoryPresentations, technicalScorecardInputs, computeTechnicalStreamingView, computeEchoNestScorecard, estimateInstrumentalness } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
@@ -1196,28 +1196,10 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       broaderGenre = "Independent Progressive Fusion";
     }
 
-    // 2. Compute Valence and Energy to derive exact emotional mood tags
-    const theoryScoreVal = critique?.musicTheory?.score ?? 72;
-    const lyricsScoreVal = critique?.lyricalImpact?.score ?? 70;
-    const overallProductionVal = critique?.scores?.overallProduction ?? 75;
-    const commercialReadinessVal = critique?.scores?.commercialReadiness ?? 75;
+    // Score-derived mood tags require confirmed report inputs
+    const moods = getConfirmedMoodTags(critique);
 
-    const val = Math.min(0.95, Math.max(0.12, Math.round(((theoryScoreVal * 0.45) + (lyricsScoreVal * 0.45) + 10)) / 100));
-    const nrg = Math.min(0.95, Math.max(0.15, Math.round(((overallProductionVal * 0.70) + (commercialReadinessVal * 0.30))) / 100));
-
-    // Determine specific mood tags based on the Russell Circumplex Quadrants
-    let moods: string[] = [];
-    if (val >= 0.5 && nrg >= 0.5) {
-      moods = ["Euphoric Cheer", "Uplifting Vibe", "Vibrant Energetic Mood", "Bright Chord Sequence"];
-    } else if (val < 0.5 && nrg >= 0.5) {
-      moods = ["Intense / Aggressive Sentiment", "High-Energy Tension", "Moody Drive", "Edge & Passion"];
-    } else if (val < 0.5 && nrg < 0.5) {
-      moods = ["Lyrical Melancholy", "Introspective & Somber", "Nocturnal Nostalgia", "Bittersweet Tone"];
-    } else {
-      moods = ["Serene / Chill Mood", "Dreamy Relaxed Atmosphere", "Acoustic Warmth", "Calm Resonance"];
-    }
-
-    // 3. Map lyrical topics and thematic tags based on titles, genres and lyrics
+    // Genre and title topics remain descriptive metadata suggestions.
     let lyricalTopics: string[] = [];
     const titleLower = localTrackName.toLowerCase();
     if (titleLower.includes("dream") || titleLower.includes("daylight")) {

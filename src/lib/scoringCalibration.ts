@@ -950,3 +950,46 @@ export function describeEvidenceCommercialImpact(c:any,view:ScorePresentation):s
  return "Weighted aggregate: Engagement Power "+input("scores.commercialReadiness")+" (80%) + Production Index "+
    input("scores.overallProduction")+" (20%). Result: "+scorePresentationText(view)+".";
 }
+
+
+// Report-only Artist Locker presentation. The legacy storage field
+// compositionalDepth contains the Structural Engagement calculation.
+// Evidence-policy reports must use the report's own lanes, not stale metrics.
+type LockerStoredMetrics={overall?:unknown;streamingReadiness?:unknown;sonicSoundprint?:unknown;compositionalDepth?:unknown};
+type LockerCategoryViews={streamingReadiness:ScorePresentation;sonicSoundprint:ScorePresentation;structuralEngagement:ScorePresentation};
+export function getLockerScorePresentations(c:any,stored:LockerStoredMetrics|undefined,views?:LockerCategoryViews) {
+ const evidence=usesEvidenceCalibration(c);
+ const unavailable=()=>scorePresentation(null);
+ return {
+  // A missing report cannot establish confirmed production provenance.
+  production:c?getCalibrationMetricPresentation(c,"scores.overallProduction",c.scores?.overallProduction):unavailable(),
+  streamingReadiness:evidence?views?.streamingReadiness??unavailable():scorePresentation(stored?.streamingReadiness),
+  sonicSoundprint:evidence?views?.sonicSoundprint??unavailable():scorePresentation(stored?.sonicSoundprint),
+  structuralEngagement:evidence?views?.structuralEngagement??unavailable():scorePresentation(stored?.compositionalDepth)
+ };
+}
+export function lockerScoreText(view:ScorePresentation):string {
+ const value=scorePresentationValue(view);
+ return view.status==="NOT_APPLICABLE"?"N/A":value===null?"—":value+"%"+(view.status==="PROVISIONAL"?" (provisional)":"");
+}
+export function confirmedProductionAverage(views:ReadonlyArray<ScorePresentation>):number|null {
+ const values=views.flatMap(v=>v.status==="SUPPORTED"&&v.score!==null&&Number.isFinite(v.score)&&v.score>=0&&v.score<=100?[v.score]:[]);
+ return values.length?Math.round(values.reduce((sum,score)=>sum+score,0)/values.length):null;
+}
+
+// Existing metadata-tag heuristic, not a measured mood/energy classifier.
+// Do not emit unlabeled score-derived tags from provisional, withheld,
+// inapplicable or missing inputs. Unaffected genre/aesthetic tags are separate.
+export function getConfirmedMoodTags(c:any):string[] {
+ const paths=["musicTheory.score","lyricalImpact.score","scores.overallProduction","scores.commercialReadiness"];
+ if(c?.lyricalImpact?.applicable===false||c?.musicTheory?.applicable===false)return [];
+ const views=paths.map(path=>getCalibrationMetricPresentation(c,path,at(c,path)));
+ if(views.some(v=>v.status!=="SUPPORTED"||v.score===null))return [];
+ const [theory,lyrics,production,engagement]=views.map(v=>v.score!);
+ const val=Math.min(0.95,Math.max(0.12,Math.round(theory*.45+lyrics*.45+10)/100));
+ const nrg=Math.min(0.95,Math.max(0.15,Math.round(production*.70+engagement*.30)/100));
+ if(val>=.5&&nrg>=.5)return ["Euphoric Cheer","Uplifting Vibe","Vibrant Energetic Mood","Bright Chord Sequence"];
+ if(val<.5&&nrg>=.5)return ["Intense / Aggressive Sentiment","High-Energy Tension","Moody Drive","Edge & Passion"];
+ if(val<.5&&nrg<.5)return ["Lyrical Melancholy","Introspective & Somber","Nocturnal Nostalgia","Bittersweet Tone"];
+ return ["Serene / Chill Mood","Dreamy Relaxed Atmosphere","Acoustic Warmth","Calm Resonance"];
+}

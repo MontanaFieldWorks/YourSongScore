@@ -3013,7 +3013,8 @@ export default function App() {
               // waitlist entry the next time the Dashboard is viewed.
               setActiveUploadFile(null);
               pendingViewOverride.current = destination ?? "summary";
-              setCritiqueResult({ critique: applyGenreOverride(crit), trackInfo: tInfo });
+              // The saved classification belongs to this report, not the current upload controls.
+              setCritiqueResult({ critique: crit, trackInfo: tInfo });
               setViewingDashboard(false);
               window.scrollTo({ top: 0, behavior: 'auto' });
             }}

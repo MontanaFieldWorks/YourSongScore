@@ -588,10 +588,20 @@ export function completeMeasuredReport(c:any,file:{name:string;size:number}|null
 }
 
 // A reference selection is an engineering comparison request, not permission
-// to replace detected genre, artistic conclusions or streaming profile.
+// to replace artistic classification. The distinct, explicit manual artistic
+// choice may override the fresh vibe. Saved reports never pass through routing.
 export function applyReportGenreSelection<T>(c:T,manual:{genre:string;subgenre:string}|null):T {
  const report=c as any;
- if(usesTechnicalAuthorityV2(report))return c;
- const pair=usesTechnicalAuthority(report)?report.technicalReferenceSelection?.selected:manual;
+ if(usesTechnicalAuthorityV2(report)&&(report.measuredScores||report.calibrationAudit?.technicalFinalization))return c;
+ const pair=usesTechnicalAuthorityV2(report)?manual:usesTechnicalAuthority(report)?report.technicalReferenceSelection?.selected:manual;
  return pair?{...report,vibe:{...report.vibe,...pair}}:c;
+}
+
+// The legacy Locker remote-URL fallback has no encoded-upload / worker-PCM
+// binding. Complete fresh expanded authority with the same unsupported-source
+// finalizer as the main URL path, never with fabricated measurement credentials.
+export function completeLockerUrlReport(c:any,liveMetrics:unknown):boolean {
+ if(!usesTechnicalAuthorityV2(c)||c.measuredScores||c.calibrationAudit?.technicalFinalization)return false;
+ c.liveMetrics=liveMetrics;
+ return completeMeasuredReport(c,null,null,null);
 }
