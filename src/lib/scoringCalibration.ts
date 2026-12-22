@@ -26,7 +26,7 @@ type Stage = { stage: string; score: AuditValue; applicable: boolean; reason: st
 type MainConcernDisposition = "DETAIL_WORDING_MATCH"|"METRIC_DIRECTION_SUPPORTED"|"UNCONFIRMED"|"POTENTIAL_DISAGREEMENT"|"DEPENDENCY_UNCONFIRMED";
 type MainConcernReview = { concern:Evidence; disposition:MainConcernDisposition };
 export type MetricAudit = { mainConcernReviews?:MainConcernReview[]; evidenceFunnel?: EvidenceFunnel; assessmentStatus?: AssessmentStatus; proposedScore?: AuditValue; contribution?: AuditValue; path: string; call: number; originalTier: string | null; mappedScore: AuditValue; originalCommentary: string; originalApplicable: boolean; stages: Stage[] };
-export type CalibrationAudit = { version: typeof CALIBRATION_VERSION | "evidence-calibration-v1" | "evidence-calibration-v2" | "measured-scoring-v1" | "measured-scoring-v2"; technicalAuthorityVersion?:TechnicalAuthorityVersion; mainNarrativeContext?:Record<string,string>; mainFindings?:Record<string,Evidence[]>; mainFindingsStatus?:"MAIN_FINDINGS_VALID"|"MAIN_FINDINGS_INVALID"; mainFindingsInvalidReason?:"MISSING"|"TYPE_OR_LENGTH"|"JSON"|"SHAPE"|"ITEM"; parentResults?:Record<string,CalibrationParentResult>; titleSource?:"USER"|"EMBEDDED"|"PLATFORM"|"FILENAME"|"UNKNOWN"; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
+export type CalibrationAudit = { version: typeof CALIBRATION_VERSION | "evidence-calibration-v1" | "evidence-calibration-v2" | "measured-scoring-v1" | "measured-scoring-v2"; technicalAuthorityVersion?:TechnicalAuthorityVersion; technicalFinalization?:"COMPLETE_R1"; mainNarrativeContext?:Record<string,string>; mainFindings?:Record<string,Evidence[]>; mainFindingsStatus?:"MAIN_FINDINGS_VALID"|"MAIN_FINDINGS_INVALID"; mainFindingsInvalidReason?:"MISSING"|"TYPE_OR_LENGTH"|"JSON"|"SHAPE"|"ITEM"; parentResults?:Record<string,CalibrationParentResult>; titleSource?:"USER"|"EMBEDDED"|"PLATFORM"|"FILENAME"|"UNKNOWN"; metrics: Record<string, MetricAudit>; hypotheticalCaps: Record<string, number | null>; agreement?: AgreementResult; callFailures?: Partial<Record<number,CalibrationCallFailure>> };
 const numeric = (x: unknown): AuditValue => typeof x === "number" && Number.isFinite(x) ? x : null;
 const text = (x: unknown) => typeof x === "string" ? x.slice(0, 4000) : "";
 const at = (root: any, path: string) => path.split(".").reduce((v, key) => v?.[key], root);
@@ -308,7 +308,8 @@ export function checkMetricEvidence(metric:any, eligible:(e:Evidence)=>boolean=(
 }
 type AssessmentStatus = "MEASURED"|"SUPPORTED"|"LIMITED_EVIDENCE"|"UNAVAILABLE"|"NOT_APPLICABLE"|"DIAGNOSTIC_ONLY";
 type FindingDisposition = "STRUCTURE"|"LOCATION"|"CONSEQUENCE"|"CONFIDENCE"|"DEPENDENCY"|"DUPLICATE"|"EXCESS"|"ACCEPTED";
-type FunnelPart = { arrayStatus:"PRESENT"|"EMPTY"|"MISSING_OR_MALFORMED"; received:number; counts:Record<FindingDisposition,number> };
+type ConfidenceCounts=Record<"CLEAR"|"PROBABLE"|"UNCERTAIN"|"INVALID_OR_MISSING",number>;
+type FunnelPart = { confidenceCounts?:ConfidenceCounts; arrayStatus:"PRESENT"|"EMPTY"|"MISSING_OR_MALFORMED"; received:number; counts:Record<FindingDisposition,number> };
 type EvidenceFunnel = {strengths:FunnelPart;weaknesses:FunnelPart};
 function evidenceDisposition(v:unknown,weakness:boolean):FindingDisposition|"VALID" {
   if(!v||typeof v!=="object")return "STRUCTURE";
@@ -324,7 +325,7 @@ function evidenceDisposition(v:unknown,weakness:boolean):FindingDisposition|"VAL
   if(e.confidence!=="CLEAR")return "CONFIDENCE";
   return "VALID";
 }
-function funnelPart(raw:unknown,weakness:boolean,eligible:(e:Evidence)=>boolean,scopeEligible?:(e:Evidence)=>boolean){
+function funnelPart(raw:unknown,weakness:boolean,eligible:(e:Evidence)=>boolean,scopeEligible?:(e:Evidence)=>boolean,recordConfidence=false){
   const counts:Record<FindingDisposition,number>={STRUCTURE:0,LOCATION:0,CONSEQUENCE:0,CONFIDENCE:0,DEPENDENCY:0,DUPLICATE:0,EXCESS:0,ACCEPTED:0};
   const values=Array.isArray(raw)?raw:[], accepted:Evidence[]=[],seen=new Set<string>();
   for(let i=0;i<values.length;i++){
@@ -343,7 +344,12 @@ function funnelPart(raw:unknown,weakness:boolean,eligible:(e:Evidence)=>boolean,
     }
     counts[disposition]++;
   }
-  const part:FunnelPart={arrayStatus:!Array.isArray(raw)?"MISSING_OR_MALFORMED":values.length?"PRESENT":"EMPTY",received:values.length,counts};
+  const confidenceCounts:ConfidenceCounts={CLEAR:0,PROBABLE:0,UNCERTAIN:0,INVALID_OR_MISSING:0};
+  if(recordConfidence)for(const e of values){
+    const confidence=e?.confidence;
+    confidenceCounts[confidence==="CLEAR"||confidence==="PROBABLE"||confidence==="UNCERTAIN"?confidence:"INVALID_OR_MISSING"]++;
+  }
+  const part:FunnelPart={...(recordConfidence?{confidenceCounts}:{}),arrayStatus:!Array.isArray(raw)?"MISSING_OR_MALFORMED":values.length?"PRESENT":"EMPTY",received:values.length,counts};
   return {part,accepted};
 }
 export function evaluateCalibrationV2(metric:any,eligible:(e:Evidence)=>boolean=()=>true){
@@ -382,7 +388,7 @@ const episodicPaths=/\.(?:hookPlacement|sectionalContrast|structuralBuild|melodi
 const broadScope=/^(?:(?:(?:across|over|throughout) )?(?:the )?(?:(?:entire|whole) (?:track|song|recording)|all sections)|(?:across|over|throughout) (?:the )?(?:track|song|recording)|throughout|song-wide|track-wide)$/i;
 const isBroadScope=(location:string)=>broadScope.test(location.trim().replace(/\s+/g," ").replace(/\.$/,""));
 export function evaluateListeningCalibration(metric:any,eligible:(e:Evidence)=>boolean=()=>true,technicalPath?:string){
-  const st=funnelPart(metric?.strengths,false,eligible,technicalPath&&episodicPaths.test(technicalPath)?e=>!isBroadScope(e.location):undefined),wk=funnelPart(metric?.weaknesses,true,eligible);
+  const st=funnelPart(metric?.strengths,false,eligible,technicalPath&&episodicPaths.test(technicalPath)?e=>!isBroadScope(e.location):undefined,!!technicalPath),wk=funnelPart(metric?.weaknesses,true,eligible,undefined,!!technicalPath);
   const funnel:EvidenceFunnel={strengths:st.part,weaknesses:wk.part};
   const original=numeric(metric?.score);
   const result=checkMetricEvidence({...metric,strengths:st.accepted,weaknesses:wk.accepted},()=>true,true);
@@ -479,6 +485,7 @@ export const MAIN_FINDING_PATHS = Object.freeze([
 ]);
 export const MAIN_FINDINGS_PROMPT = "\nIn mainFindingsJson, return a JSON STRING encoding an array of {path,weaknesses} entries for actual CLEAR consequential listening concerns only, with fields observation, location, consequence, confidence (CLEAR), sourceNames (array), lyricPhrase (string), severity (MINOR_ISOLATED / NOTICEABLE_LIMITED / RECURRING / STRUCTURAL), recurrence (ISOLATED / REPEATED / THROUGHOUT), impact (MINOR / NOTICEABLE / MATERIAL / SEVERE). Use [] if none. No inferred defects from a spectrum or filename. No duplicate paths. Allowed paths: "+JSON.stringify(MAIN_FINDING_PATHS);
 export const TECHNICAL_MAIN_COMPLETENESS_PROMPT=" Every consequential clear concern asserted in your main narrative must also be represented in mainFindingsJson with the corresponding allowed metric, affected section and audible consequence. If only an uncertain hypothesis, explicitly label it uncertain in prose; do not invent evidence to fill the array. An empty array means no clear consequential structured concern, not verification of every prose claim.";
+export const TECHNICAL_CALL3_EVIDENCE_PROMPT=" Call 3 specifically: for each applicable composition-flow, vocal, instrumental-staging, lyric and theory metric, listen independently for a concrete audible observation and its musical consequence. CLEAR means confidence that this particular observation is audible at the stated section, not certainty of artistic merit, source identity, intent, or professional excellence. Ordinary control can be clearly audible; confidently heard limitations can also support lower tiers. If the observation is only probable or uncertain, use PROBABLE or UNCERTAIN honestly; never upgrade confidence to obtain a numerical result. A clearly located strength does not cancel a distinct consequential weakness. Assess each metric independently; use an empty evidence array when no defensible finding is heard. Select the tier from the actual evidence, not a routine 85 or a previous score. Do not invent lyric text, instrument identities, event locations, or evidence to complete fields.";
 export const TECHNICAL_DETAIL_EVIDENCE_PROMPT=" Assess each metric on its own merit: distinguish sustained competent control from specific achievement and meaningful limitations. At 85/88 include a concrete positive audible result for THIS metric; a minor imperfection alone is not positive evidence. For event-dependent strengths (hook, sectional contrast, build, melodic tension, dynamic modulation, climax, interval memory, dynamic variety), give the actual relevant section(s) or time spans; do not use entire track or song-wide as the location. For a recurring motif give at least two actual occurrences if audible, describing placement and effect, without quoting words or naming uncertain sources. Only declare lyricPhrase when the observation genuinely depends on exact transcribed words. For cliché avoidance assess concrete lyrical imagery or conventional phrasing and its expressive consequence at a real section; if uncertain leave evidence empty, not a fabricated quotation or generic criticism. Independently report weaknesses and strengths; do not anchor to the main-pass tier.";
 export function captureTechnicalMainFindings(c:any) {
  if(!usesTechnicalAuthority(c))return;
@@ -900,9 +907,10 @@ export function getCalibrationDistribution(c:any) {
 export function getMeasuredCompositeShares(c:any):Record<string,number|null>{
  if(!isMeasuredScoringPolicy(c)||!c.measuredScores)return {};
  const out:Record<string,number|null>={};
+ const applicableParents=usesTechnicalAuthorityV2(c)?getCalibrationParentResults(c):null;
  for(const [parent,keys] of Object.entries(summaryGroups)){
    const available=keys.map((key,i)=>({key,weight:summaryWeights[parent][i],metric:at(c,metricPath(key))})).filter(v=>c?.["subMetricsCall"+v.key[0]+"Failed"]!==true&&v.metric?.applicable!==false&&numeric(v.metric?.score)!==null);
-   const total=available.reduce((s,v)=>s+v.weight,0);
+   const total=applicableParents?applicableParents[parent]?.applicableWeight??0:available.reduce((s,v)=>s+v.weight,0);
    out[parent]=total?100*available.filter(v=>["MEASURED","MEASURED_CONFIRMED"].includes(v.metric.measurementAuthority)).reduce((s,v)=>s+v.weight,0)/total:null;
  }
  const e=out["scores.commercialReadiness"],p=out["scores.overallProduction"],m=out["mixQuality.score"],v=out["performance.vocalScore"],i=out["performance.instrumentalScore"],vocal=c?.performance?.vocalApplicable!==false;
@@ -922,6 +930,7 @@ export function getMeasuredParentChanges(c:any):Record<string,{listening:number|
  for(const [parent,keys] of Object.entries(summaryGroups)){
   const values=keys.map((key,i)=>({path:metricPath(key),weight:summaryWeights[parent][i],metric:at(c,metricPath(key)),failed:c?.["subMetricsCall"+key[0]+"Failed"]===true}));
   if(!values.some(v=>audit.some(a=>a.path===v.path)))continue;
+  if(usesTechnicalAuthorityV2(c)&&getCalibrationReportScore(c,parent)===null){out[parent]={listening:null,final:null,delta:null};continue;}
   const available=values.filter(v=>!v.failed&&v.metric?.applicable!==false&&numeric(v.metric?.score)!==null);
   const weight=available.reduce((s,v)=>s+v.weight,0);
   const final=weight?Math.round(available.reduce((s,v)=>s+v.weight*v.metric.score,0)/weight):null;
@@ -932,4 +941,55 @@ export function getMeasuredParentChanges(c:any):Record<string,{listening:number|
   out[parent]={listening,final,delta:listening===null||final===null?null:final-listening};
  }
  return out;
+}
+
+// Evidence-policy Excel aggregate uses the same explicitly labelled lane as
+// the user-facing Commercial Impact score. It never applies a legacy ceiling.
+export function describeEvidenceCommercialImpact(c:any,view:ScorePresentation):string {
+ const input=(path:string)=>scorePresentationText(getCalibrationMetricPresentation(c,path));
+ return "Weighted aggregate: Engagement Power "+input("scores.commercialReadiness")+" (80%) + Production Index "+
+   input("scores.overallProduction")+" (20%). Result: "+scorePresentationText(view)+".";
+}
+
+
+// Report-only Artist Locker presentation. The legacy storage field
+// compositionalDepth contains the Structural Engagement calculation.
+// Evidence-policy reports must use the report's own lanes, not stale metrics.
+type LockerStoredMetrics={overall?:unknown;streamingReadiness?:unknown;sonicSoundprint?:unknown;compositionalDepth?:unknown};
+type LockerCategoryViews={streamingReadiness:ScorePresentation;sonicSoundprint:ScorePresentation;structuralEngagement:ScorePresentation};
+export function getLockerScorePresentations(c:any,stored:LockerStoredMetrics|undefined,views?:LockerCategoryViews) {
+ const evidence=usesEvidenceCalibration(c);
+ const unavailable=()=>scorePresentation(null);
+ return {
+  // A missing report cannot establish confirmed production provenance.
+  production:c?getCalibrationMetricPresentation(c,"scores.overallProduction",c.scores?.overallProduction):unavailable(),
+  streamingReadiness:evidence?views?.streamingReadiness??unavailable():scorePresentation(stored?.streamingReadiness),
+  sonicSoundprint:evidence?views?.sonicSoundprint??unavailable():scorePresentation(stored?.sonicSoundprint),
+  structuralEngagement:evidence?views?.structuralEngagement??unavailable():scorePresentation(stored?.compositionalDepth)
+ };
+}
+export function lockerScoreText(view:ScorePresentation):string {
+ const value=scorePresentationValue(view);
+ return view.status==="NOT_APPLICABLE"?"N/A":value===null?"—":value+"%"+(view.status==="PROVISIONAL"?" (provisional)":"");
+}
+export function confirmedProductionAverage(views:ReadonlyArray<ScorePresentation>):number|null {
+ const values=views.flatMap(v=>v.status==="SUPPORTED"&&v.score!==null&&Number.isFinite(v.score)&&v.score>=0&&v.score<=100?[v.score]:[]);
+ return values.length?Math.round(values.reduce((sum,score)=>sum+score,0)/values.length):null;
+}
+
+// Existing metadata-tag heuristic, not a measured mood/energy classifier.
+// Do not emit unlabeled score-derived tags from provisional, withheld,
+// inapplicable or missing inputs. Unaffected genre/aesthetic tags are separate.
+export function getConfirmedMoodTags(c:any):string[] {
+ const paths=["musicTheory.score","lyricalImpact.score","scores.overallProduction","scores.commercialReadiness"];
+ if(c?.lyricalImpact?.applicable===false||c?.musicTheory?.applicable===false)return [];
+ const views=paths.map(path=>getCalibrationMetricPresentation(c,path,at(c,path)));
+ if(views.some(v=>v.status!=="SUPPORTED"||v.score===null))return [];
+ const [theory,lyrics,production,engagement]=views.map(v=>v.score!);
+ const val=Math.min(0.95,Math.max(0.12,Math.round(theory*.45+lyrics*.45+10)/100));
+ const nrg=Math.min(0.95,Math.max(0.15,Math.round(production*.70+engagement*.30)/100));
+ if(val>=.5&&nrg>=.5)return ["Euphoric Cheer","Uplifting Vibe","Vibrant Energetic Mood","Bright Chord Sequence"];
+ if(val<.5&&nrg>=.5)return ["Intense / Aggressive Sentiment","High-Energy Tension","Moody Drive","Edge & Passion"];
+ if(val<.5&&nrg<.5)return ["Lyrical Melancholy","Introspective & Somber","Nocturnal Nostalgia","Bittersweet Tone"];
+ return ["Serene / Chill Mood","Dreamy Relaxed Atmosphere","Acoustic Warmth","Calm Resonance"];
 }

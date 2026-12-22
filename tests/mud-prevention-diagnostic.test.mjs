@@ -1240,7 +1240,10 @@ test("Stage 3F-7 operator shutoff defaults OFF and retains double-locked scoring
   assert.ok(display.indexOf("getAuralisReviewed79ReportRows(critique)")<
     display.indexOf("appendA2ProvenanceToSourceDiagnostics(wsSourceDiagnostics, critique)"));
   assert.match(display,/critiqueData\.subMetricsCall1\[entry\.field\]/);
-  assert.match(display,/const commercialReadinessVal = critique\?\.scores\?\.commercialReadiness/);
+  // The raw-field mood tag was never the scoring path; check the actual
+  // headline calculation's preserved evidence/legacy split instead.
+  assert.match(display,/const reportScore=\(path:string,legacy:number\)=>v2\?getCalibrationReportScore\(critique,path\):legacy/);
+  assert.match(display,/const commercialReadinessVal = reportScore\("scores\.commercialReadiness",critique\?\.scores\?\.commercialReadiness \?\? 75\)/);
 });
 
 test("Stage 3F-7 real exporter values match scored fields and preserve A2 historical evidence",async()=>{

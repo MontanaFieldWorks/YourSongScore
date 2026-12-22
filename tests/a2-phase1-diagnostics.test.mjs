@@ -6794,7 +6794,10 @@ test("All loudness summary, Echo Nest and peak displays select the same Auralis 
   assert.match(summary,/const lraRaw = sel.loudnessRangeLu.value/);
   assert.match(summary,/lraRaw === undefined \? "No data"/);
   assert.doesNotMatch(summary,/critique.liveMetrics\?\.calculatedLu(?:fs)?|critique.liveMetrics\?\.calculatedLra/);
-  assert.equal((display.match(/const selectedLufs = selectAuralisHybridInputs/g)||[]).length,2);
+  assert.equal((display.match(/const selectedLufs = selectAuralisHybridInputs/g)||[]).length,1);
+  // The actual shared scorecard moved to the report/lineage module; keep
+  // both scorecard and visible recommendation paths on the Auralis selector.
+  assert.match(lineage,/export function computeEchoNestScorecard[\s\S]*?const selectedLufs = selectAuralisHybridInputs\(critique\?\.auralisNarrativeMeasurements, liveMetrics\).integratedLufs.value/);
   assert.match(display,/const spotifySamplePeak = selectAuralisHybridInputs/);
   assert.match(lineage,/selectedLufs.source === "AURALIS"/);
   assert.doesNotMatch(display,/triggering limiting artifacts|Optimal commercial sweet spot is -9.0 to -7.0 LUFS/);

@@ -6,6 +6,7 @@ import {
   RefreshCw, Lock
 } from "lucide-react";
 import { getGenreIcon } from "./CritiqueDisplay";
+import { getConfirmedMoodTags } from "../lib/scoringCalibration";
 import { subscribeToAuth, fetchUserTracks } from "../firebase";
 import { StoredTrack, UserProfile } from "../types";
 
@@ -251,25 +252,9 @@ Encoder: YourSongScore Stash Engine v2.4`;
       broaderGenre = "Independent Progressive Fusion";
     }
 
-    const theoryScoreVal = localCritique?.musicTheory?.score ?? 72;
-    const lyricsScoreVal = localCritique?.lyricalImpact?.score ?? 70;
-    const overallProductionVal = localCritique?.scores?.overallProduction ?? 75;
-    const commercialReadinessVal = localCritique?.scores?.commercialReadiness ?? 75;
+    const moods = getConfirmedMoodTags(localCritique);
 
-    const val = Math.min(0.95, Math.max(0.12, Math.round(((theoryScoreVal * 0.45) + (lyricsScoreVal * 0.45) + 10)) / 100));
-    const nrg = Math.min(0.95, Math.max(0.15, Math.round(((overallProductionVal * 0.70) + (commercialReadinessVal * 0.30))) / 100));
-
-    let moods: string[] = [];
-    if (val >= 0.5 && nrg >= 0.5) {
-      moods = ["Euphoric Cheer", "Uplifting Vibe", "Vibrant Energetic Mood", "Bright Chord Sequence"];
-    } else if (val < 0.5 && nrg >= 0.5) {
-      moods = ["Intense / Aggressive Sentiment", "High-Energy Tension", "Moody Drive", "Edge & Passion"];
-    } else if (val < 0.5 && nrg < 0.5) {
-      moods = ["Lyrical Melancholy", "Introspective & Somber", "Nocturnal Nostalgia", "Bittersweet Tone"];
-    } else {
-      moods = ["Serene / Chill Mood", "Dreamy Relaxed Atmosphere", "Acoustic Warmth", "Calm Resonance"];
-    }
-
+    // Genre and title topics remain descriptive metadata suggestions.
     let lyricalTopics: string[] = [];
     const titleLower = localTrackName.toLowerCase();
     if (titleLower.includes("dream") || titleLower.includes("daylight")) {

@@ -3,6 +3,7 @@ import {
   ArrowLeft, Tag, RefreshCw, Sparkles, Sliders, Check, Copy, Disc, Rabbit, Radar, Flame, Play, Pause, Lock, Earth, Spotlight, LibraryBig 
 } from "lucide-react";
 import { getGenreIcon } from "./CritiqueDisplay";
+import { getConfirmedMoodTags } from "../lib/scoringCalibration";
 
 // Custom pristine SVG representation of a Birdhouse for structural navigation
 const Birdhouse = (props: React.SVGProps<SVGSVGElement>) => (
@@ -163,25 +164,9 @@ export default function UsefulToolsPage({ onBack, critique, trackInfo, localFile
       broaderGenre = "Independent Progressive Fusion";
     }
 
-    const theoryScoreVal = critique?.musicTheory?.score ?? 72;
-    const lyricsScoreVal = critique?.lyricalImpact?.score ?? 70;
-    const overallProductionVal = critique?.scores?.overallProduction ?? 75;
-    const commercialReadinessVal = critique?.scores?.commercialReadiness ?? 75;
+    const moods = getConfirmedMoodTags(critique);
 
-    const val = Math.min(0.95, Math.max(0.12, Math.round(((theoryScoreVal * 0.45) + (lyricsScoreVal * 0.45) + 10)) / 100));
-    const nrg = Math.min(0.95, Math.max(0.15, Math.round(((overallProductionVal * 0.70) + (commercialReadinessVal * 0.30))) / 100));
-
-    let moods: string[] = [];
-    if (val >= 0.5 && nrg >= 0.5) {
-      moods = ["Euphoric Cheer", "Uplifting Vibe", "Vibrant Energetic Mood", "Bright Chord Sequence"];
-    } else if (val < 0.5 && nrg >= 0.5) {
-      moods = ["Intense / Aggressive Sentiment", "High-Energy Tension", "Moody Drive", "Edge & Passion"];
-    } else if (val < 0.5 && nrg < 0.5) {
-      moods = ["Lyrical Melancholy", "Introspective & Somber", "Nocturnal Nostalgia", "Bittersweet Tone"];
-    } else {
-      moods = ["Serene / Chill Mood", "Dreamy Relaxed Atmosphere", "Acoustic Warmth", "Calm Resonance"];
-    }
-
+    // Genre and title topics remain descriptive metadata suggestions.
     let lyricalTopics: string[] = [];
     const titleLower = localTrackName.toLowerCase();
     if (titleLower.includes("dream") || titleLower.includes("daylight")) {

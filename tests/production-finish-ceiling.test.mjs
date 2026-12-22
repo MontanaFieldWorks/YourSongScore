@@ -25,7 +25,7 @@ test("streaming completion documentation describes the implemented heuristic and
   const summary = readFileSync(new URL("../src/components/CritiqueSummary.tsx", import.meta.url), "utf8");
 
   const trace=readFileSync(new URL("../src/lib/sourceVerificationDiagnostics.ts",import.meta.url),"utf8");
-  assert.match(report, /computeStreamingReadinessTrace\(critique,echoNestData,getVerifiedProductionFinishCeiling\(critique\)\)/);
+  assert.match(report, /computeStreamingReadinessTrace\(critique,computeEchoNestScorecard\(critique\),ceiling\)/);
   assert.match(trace, /Math\.min\(85,Math\.max\(0,91-Math\.round\(engagement\*\.70\+production\*\.20\)\+modifier\)\)/);
   assert.match(trace, /Math\.min\(100,Math\.max\(15,100-skip\)\)/);
   assert.match(summary, /scorePresentationValue\(presentations\.estimatedCompletionRate\)/);

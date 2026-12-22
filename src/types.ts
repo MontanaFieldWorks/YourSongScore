@@ -404,12 +404,12 @@ export interface StoredTrack {
         seo: number;
       }
     | {
-        overall: number;
-        mix: number;
-        streamingReadiness: number;
-        sonicSoundprint: number;
-        compositionalDepth: number;
-        echoNestAvgMatch: number;
+        overall: number | null;
+        mix: number | null;
+        streamingReadiness: number | null;
+        sonicSoundprint: number | null;
+        compositionalDepth: number | null;
+        echoNestAvgMatch: number | null;
         loudnessComplianceScore: number;
       }
   );
