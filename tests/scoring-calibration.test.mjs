@@ -1826,7 +1826,7 @@ test("PR151 legacy Locker URL fallback completes only fresh expanded reports, wi
 // score policy. All of these tests use synthetic bindings and archived numeric
 // controls only; no audio, provider SDK, API key or network request is needed.
 import { TECHNICAL_REFERENCE_VERSION, usesIndependentTechnicalReference, isIndependentTechnicalReferenceEnabled } from "../src/lib/scoringCalibration.ts";
-import { technicalReferenceReportRows, appendTechnicalReferenceProvenance, TECHNICAL_REFERENCE_TITLE } from "../src/lib/measuredScoring.ts";
+import { technicalReferenceReportRows, appendTechnicalReferenceProvenance, TECHNICAL_REFERENCE_TITLE, officialMeasurementBadge, reportCorrections, reportPlainText, technicalMetricDisplayLabels } from "../src/lib/measuredScoring.ts";
 import ExcelJS from "exceljs";
 import { build as bundleForRender } from "esbuild";
 import { createRequire } from "node:module";
@@ -1985,7 +1985,7 @@ test("independent reference panel SSR and real Excel provenance round-trip have 
   const html=renderToStaticMarkup(React.createElement(Panel,{critique:f.c}));
   assert.ok(html.includes(TECHNICAL_REFERENCE_TITLE));assert.ok(html.includes(available?"91/100":"Unavailable"));
   const compact=renderToStaticMarkup(React.createElement(Panel,{critique:f.c,compact:true}));
-  assert.ok(compact.includes(available?"91/100":"Unavailable"));
+  assert.ok(compact.includes(available?"91":"Unavailable"));assert.doesNotMatch(compact,/Details &amp; provenance|Tonal balance vs/);
   const wb=new ExcelJS.Workbook(),sheet=wb.addWorksheet("Scoring Provenance");
   sheet.columns=["path","finalScore","assessmentStatus","changes"].map(key=>({header:key,key}));
   appendTechnicalReferenceProvenance(f.c,sheet);
@@ -1993,11 +1993,20 @@ test("independent reference panel SSR and real Excel provenance round-trip have 
   const actual=saved.getWorksheet("Scoring Provenance");
   for(const [i,row] of rows.entries()){
    assert.deepEqual(actual.getRow(i+3).values.slice(1),[row.label,row.value,row.kind,row.detail]);
-   assert.ok(html.includes(row.label),row.label);
+   if(row.kind==="component") assert.ok(html.includes(technicalMetricDisplayLabels[row.label]),row.label);
+   if(row.kind==="fact") assert.ok(html.includes(row.label),row.label);
   }
-  assert.equal(renderToStaticMarkup(React.createElement(Panel,{critique:retryB2Fixture().c})),"");
+  const country=enableIndependent(retryB2Fixture());
+ const [,family,b,lra,crest,lufs,peak]=phase1eControls.find(x=>x[0]==="Country");
+ rebound(country,{...country.packet.measurements,bandPowerSharePct:b,lowToUpperDb:10*Math.log10(b[1]/b.slice(3).reduce((a,v)=>a+v,0)),loudnessRangeLu:lra,crestFactorDb:crest,integratedLufs:lufs,samplePeakDbfs:peak},directTechnicalReferencePair(family));
+ completeMeasuredReport(country.c,country.file,country.packet,country.lineage);
+ const countryHtml=renderToStaticMarkup(React.createElement(Panel,{critique:country.c}));
+ assert.match(countryHtml,/Raw reference departure; the official Spectral Match is governed by listening corroboration/);
+ assert.match(countryHtml,/Tonal balance vs\. professional references: 71/);
+ assert.equal(renderToStaticMarkup(React.createElement(Panel,{critique:retryB2Fixture().c})),"");
  }
- for(const component of ["CritiqueSummary","CritiqueDisplay","EngineeringStudioPage"])assert.match(await readFile("src/components/"+component+".tsx","utf8"),/<AuralisTechnicalReferencePanel critique=\{critique\}/);
+ assert.match(await readFile("src/components/EngineeringStudioPage.tsx","utf8"),/<AuralisTechnicalReferencePanel critique=\{critique\}/);
+ for(const component of ["CritiqueSummary","CritiqueDisplay"])assert.doesNotMatch(await readFile("src/components/"+component+".tsx","utf8"),/<AuralisTechnicalReferencePanel/);
  const display=await readFile("src/components/CritiqueDisplay.tsx","utf8");
  assert.match(display,/appendTechnicalReferenceProvenance\(critique,wsCalibration\)/);
  assert.match(display,/const technicalReferenceRows = technicalReferenceReportRows\(critique\)/);
@@ -2038,4 +2047,117 @@ test("independent low-band stereo facts reject mismatched adapter evidence, whil
  completeMeasuredReport(mono.c,mono.file,mono.packet,mono.lineage);
  assert.equal(mono.c.technicalAuthorityFindings.stereo,"Mono recording; stereo fold-down not applicable.");
  assert.deepEqual(referenceValues(mono.c),[91,88,93,93]);
+});
+
+test("M4 summary corrections rank only accepted confirmed applicable located weaknesses and fail closed",()=>{
+ const f=enableIndependent(retryB2Fixture());completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c;
+ const make=(observation,impact,location="Verse 2",confidence="CLEAR")=>({observation,location,consequence:"The phrase loses definition.",confidence,sourceNames:[],lyricPhrase:"",severity:impact==="SEVERE"?"STRUCTURAL":"NOTICEABLE_LIMITED",recurrence:impact==="SEVERE"?"THROUGHOUT":"ISOLATED",impact});
+ const first=c.subMetricsCall1.paletteCohesion,second=c.subMetricsCall1.aestheticDesign;
+ // Use the real finalized assessment and inject accepted synthetic fixtures only.
+ first.acceptedWeaknesses=[make("Small phrase issue","MINOR"),make("Strong mask","SEVERE","Chorus"),make("Unsupported","SEVERE","Chorus","PROBABLE"),make("No location","SEVERE","unknown")];
+ second.acceptedWeaknesses=[make("Strong mask","SEVERE","Chorus"),make("Material loss","MATERIAL","Bridge"),make("Noticeable phrase","NOTICEABLE","Verse 1")];
+ first.weaknesses=[make("RAW NOT ACCEPTED","SEVERE","Intro")];
+ const before=JSON.stringify(c);
+ assert.deepEqual(reportCorrections(c).map(v=>v.observation),["Strong mask","Material loss","Noticeable phrase"]);
+ assert.equal(JSON.stringify(c),before);
+ second.technicalListeningConflict=true;
+ assert.deepEqual(reportCorrections(c).map(v=>v.observation),["Strong mask","Small phrase issue"]);
+ first.calibrationUnconfirmedMentions=["Source unconfirmed"];
+ assert.deepEqual(reportCorrections(c),[]);
+ c.subMetricsCall1Failed=true;
+ assert.deepEqual(reportCorrections(c),[]);
+});
+
+test("M4 measured badges require bound validated official authority and do not mark listening fallback, conflicts or unconfirmed proposals",()=>{
+ const f=enableIndependent(retryB2Fixture());completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c,p="subMetricsCall1.dynamicVariety";
+ assert.match(officialMeasurementBadge(c,p)??"",/Measured by Auralis/);
+ for(const change of [
+  d=>{d.measuredScores.identity="UNAVAILABLE";},
+  d=>{d.measuredScores.metrics.dynamicVariety.authority="LISTENING_PRESERVED";},
+  d=>{d.measuredScores.metrics.dynamicVariety.finalContribution=71;},
+  d=>{d.measuredScores.metrics.dynamicVariety.measurementConfidence="UNAVAILABLE";},
+  d=>{d.subMetricsCall1.dynamicVariety.technicalListeningConflict=true;},
+  d=>{d.subMetricsCall1.dynamicVariety.calibrationAssessmentStatus="LIMITED_EVIDENCE";d.calibrationAudit.metrics[p].assessmentStatus="LIMITED_EVIDENCE";},
+  d=>{d.subMetricsCall1Failed=true;},
+  d=>{d.calibrationAudit.technicalReferenceVersion=undefined;}
+ ]){const altered=structuredClone(c);change(altered);assert.equal(officialMeasurementBadge(altered,p),null);}
+ assert.equal(officialMeasurementBadge(c,"subMetricsCall1.paletteCohesion"),null);
+ assert.doesNotMatch(reportPlainText("LIMITED_EVIDENCE MEASURED_CONFIRMED scoringImpact: NONE NOT_APPLICABLE PROVISIONAL"),/LIMITED_EVIDENCE|MEASURED_CONFIRMED|scoringImpact|NOT_APPLICABLE|PROVISIONAL/);
+});
+
+async function renderM4ReportFixture(){
+ const bundle=await bundleForRender({stdin:{contents:'export {default as Summary} from "./src/components/CritiqueSummary.tsx"; export {default as FullReport} from "./src/components/CritiqueDisplay.tsx"; export {AuralisTechnicalReferencePanel as Studio} from "./src/components/EngineeringStudioPage.tsx";',resolveDir:process.cwd()},bundle:true,write:false,platform:"node",format:"cjs",packages:"external",logLevel:"silent",
+  plugins:[{name:"no-live-firebase",setup(build){build.onResolve({filter:/^\.\.\/firebase$/},()=>({path:"no-network",namespace:"m4-test"}));build.onLoad({filter:/.*/,namespace:"m4-test"},()=>({contents:"export const updateTrackFields=()=>{throw Error('No live services in M4 test')}",loader:"js"}));}}]});
+ const mod={exports:{}};
+ new Function("require","module","exports",bundle.outputFiles[0].text)(createRequire(import.meta.url),mod,mod.exports);
+ const f=enableIndependent(retryB2Fixture());completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c;
+ c.subMetricsCall1.paletteCohesion.acceptedWeaknesses=[
+  {observation:"Lead phrase is obscured.",location:"Chorus",consequence:"Words lose definition.",confidence:"CLEAR",sourceNames:[],lyricPhrase:"",severity:"RECURRING",recurrence:"REPEATED",impact:"MATERIAL"},
+  {observation:"A transition is abrupt.",location:"Bridge",consequence:"The change interrupts the flow.",confidence:"CLEAR",sourceNames:[],lyricPhrase:"",severity:"NOTICEABLE_LIMITED",recurrence:"ISOLATED",impact:"NOTICEABLE"},
+  {observation:"An entry is uneven.",location:"Verse 2",consequence:"Phrasing is less clear.",confidence:"CLEAR",sourceNames:[],lyricPhrase:"",severity:"MINOR_ISOLATED",recurrence:"ISOLATED",impact:"MINOR"}
+ ];
+ const props={critique:c,trackInfo:{name:"M4 Synthetic report",artist:"Test Artist"},onViewFullAudit:()=>{},onClear:()=>{}};
+ const priorAudio=globalThis.Audio;
+ globalThis.Audio=class {};
+ try{
+  return {summary:renderToStaticMarkup(React.createElement(mod.exports.Summary,props)),full:renderToStaticMarkup(React.createElement(mod.exports.FullReport,props)),studio:renderToStaticMarkup(React.createElement(mod.exports.Studio,props))};
+ }finally{if(priorAudio===undefined)delete globalThis.Audio;else globalThis.Audio=priorAudio;}
+}
+
+test("M4 real report render: concise summary, four headlines, one reading key, closed provenance, separate Studio tier and full detail",async()=>{
+ const {summary,full,studio}=await renderM4ReportFixture();
+ assert.match(summary,/data-report-summary/);
+ assert.equal((summary.match(/<article/g)||[]).length,4);
+ assert.equal((summary.match(/How to read this report<\/h2>/g)||[]).length,1);
+ assert.equal((summary.match(/<li>/g)||[]).length,3);
+ assert.ok(summary.indexOf("Chorus")<summary.indexOf("Bridge"));
+ assert.ok(summary.indexOf("Bridge")<summary.indexOf("Verse 2"));
+ assert.match(summary,/Technical conformance:.*91/);
+ assert.match(summary,/86–93 across 30 held-out professional reference recordings/);
+ assert.doesNotMatch(summary,/Tonal balance vs|Details &amp; provenance|PROVISIONAL|LIMITED_EVIDENCE/);
+ assert.equal((full.match(/How to read this report<\/h2>/g)||[]).length,1);
+ assert.equal((full.match(/data-report-provenance/g)||[]).length,1);
+ assert.doesNotMatch(full,/<details[^>]*open=""[^>]*data-report-provenance|Tonal balance vs\. professional references|PROVISIONAL|LIMITED_EVIDENCE|MEASURED_CONFIRMED/);
+ assert.equal((studio.match(/data-report-provenance/g)||[]).length,1);
+ assert.doesNotMatch(studio,/<details[^>]*open=""/);
+ assert.match(studio,/Official Spectral Match/);
+ assert.match(studio,/Tonal balance vs\. professional references/);
+});
+
+import { readdir, mkdtemp, writeFile, rm, access } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+test("M4 real Chromium report presentation at 390px mobile and 1280px desktop", {timeout:60000},async t=>{
+ let chrome;
+ for(const bin of [process.env.CHROME_BIN,"/usr/bin/google-chrome","/usr/bin/chromium","/usr/bin/chromium-browser"].filter(Boolean)){
+  try{await access(bin);await promisify(execFile)(bin,["--version"],{timeout:5000});chrome=bin;break;}catch{}
+ }
+ if(!chrome){if(process.env.CI)assert.fail("CI requires working Chromium");return t.skip("Working Chromium executable unavailable");}
+ const cssNames=(await readdir("dist/assets")).filter(n=>n.endsWith(".css"));
+ assert.ok(cssNames.length,"Run the production build before responsive checks");
+ const css=(await Promise.all(cssNames.map(name=>readFile(join("dist/assets",name),"utf8")))).join("\n");
+ const pages=await renderM4ReportFixture(),dir=await mkdtemp(join(tmpdir(),"yss-m4-view-"));
+ try{
+  for(const [key,markup] of Object.entries(pages))await writeFile(join(dir,key+".html"),'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+css+'</style><body style="margin:0;background:#0d0e12;color:white">'+markup+'</body>');
+  const frames=Object.keys(pages).flatMap(k=>[390,1280].map(w=>'<iframe title="'+k+'-'+w+'" src="'+k+'.html" width="'+w+'" height="844" style="border:0"></iframe>')).join("");
+  await writeFile(join(dir,"index.html"),'<!doctype html><body>'+frames+'<pre id="result">NOT READY</pre><script>window.addEventListener("load",()=>{const results=Array.from(document.querySelectorAll("iframe"),f=>{const d=f.contentDocument,win=f.contentWindow,root=d.querySelector("[data-report-summary]"),fixes=d.querySelector("[aria-label=\\\"What to address first\\\"]"),details=d.querySelector("[data-report-provenance]");return {name:f.title,width:win.innerWidth,overflow:d.documentElement.scrollWidth>win.innerWidth,summaryBottom:root?Math.round(root.getBoundingClientRect().bottom):null,fixBottom:fixes?Math.round(fixes.getBoundingClientRect().bottom):null,detailsClosed:details?!details.open:null,text:root?root.innerText:d.body.innerText}});document.getElementById("result").textContent=JSON.stringify(results);});</script></body>');
+  const {stdout}=await promisify(execFile)(chrome,["--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage","--disable-background-networking","--allow-file-access-from-files","--user-data-dir="+join(dir,"chrome"),"--virtual-time-budget=5000","--dump-dom","file://"+join(dir,"index.html")],{timeout:40000,maxBuffer:8*1024*1024});
+  const raw=stdout.match(/<pre id="result">([^<]+)<\/pre>/)?.[1];
+  assert.ok(raw&&raw!=="NOT READY","Browser layout checks ran");
+  const results=JSON.parse(raw.replaceAll("&amp;","&").replaceAll("&lt;","<").replaceAll("&gt;",">"));
+  for(const r of results){
+   assert.equal(r.width,Number(r.name.split("-").pop()),r.name);
+   if(r.name.startsWith("summary")||r.name.startsWith("studio"))assert.equal(r.overflow,false,r.name+" no horizontal overflow");
+   if(r.detailsClosed!==null)assert.equal(r.detailsClosed,true,r.name);
+   if(r.name==="summary-390")assert.ok(r.fixBottom<=844,"Top three concise fixes fit on phone screen: "+r.fixBottom);
+  }
+  const normalize=v=>v.replace(/\s+/g," ").trim();
+  for(const name of ["summary","studio"])assert.equal(normalize(results.find(r=>r.name===name+"-390").text),normalize(results.find(r=>r.name===name+"-1280").text),name+" same visible text");
+  for(const r of results.filter(r=>r.name.startsWith("full")))for(const label of ["How to read this report","Streaming Readiness","Sonic Soundprint","Structural Engagement","Compositional Depth"])assert.ok(normalize(r.text).toLowerCase().includes(label.toLowerCase()),r.name+" "+label);
+ }finally{await rm(dir,{recursive:true,force:true});}
 });

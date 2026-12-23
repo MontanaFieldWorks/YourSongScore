@@ -4,7 +4,7 @@ import { AURALIS_REFERENCE_V1, AURALIS_REFERENCE_VERSION, AURALIS_REFERENCE_METH
 import type { Worksheet } from "exceljs";
 import type { ReferenceRecord } from "../data/auralisReferenceV1.ts";
 import { validateAuralisNarrativeMeasurements, classifyAuralisExecution } from "./mudPreventionDiagnostic.ts";
-import { checkMetricEvidence, usesTechnicalAuthority, usesTechnicalAuthorityV2, usesIndependentTechnicalReference, TECHNICAL_REFERENCE_VERSION, technicalMainNarrativeRows, type TechnicalAuthorityVersion, describeTechnicalMainConcerns, summarizeCalibrationParents, captureCalibrationStage } from "./scoringCalibration.ts";
+import { checkMetricEvidence, usesTechnicalAuthority, usesTechnicalAuthorityV2, usesIndependentTechnicalReference, TECHNICAL_REFERENCE_VERSION, technicalMainNarrativeRows, type TechnicalAuthorityVersion, describeTechnicalMainConcerns, summarizeCalibrationParents, captureCalibrationStage, getCalibrationMetricPresentation, type MetricAudit } from "./scoringCalibration.ts";
 
 export const MEASURED_SCORING_VERSION = "measured-scoring-v1" as const;
 export const MEASURED_SCORING_V2 = "measured-scoring-v2" as const;
@@ -377,7 +377,7 @@ const technicalLabels:Record<MetricKey,string>={
 };
 const technicalKeys=Object.keys(technicalLabels) as MetricKey[];
 export const TECHNICAL_REFERENCE_TITLE="Auralis technical reference conformance";
-export const TECHNICAL_REFERENCE_DISCLOSURE="Equal-weight mean of the three raw reference tiers, rounded once. All three are required. Not an overall mix-quality, audible-defect or streaming-readiness score; no contribution to existing YSS scores.";
+export const TECHNICAL_REFERENCE_DISCLOSURE="Equal-weight mean of the three raw reference tiers, rounded once. All three are required. Observed held-out results across the 30 professional reference recordings range from 86 to 93. Not an overall mix-quality, audible-defect or streaming-readiness score; no contribution to existing YSS scores.";
 export type TechnicalReferenceAssessment={
  version:typeof TECHNICAL_REFERENCE_VERSION; measuredPolicy:typeof MEASURED_SCORING_V2;
  referenceVersion:typeof AURALIS_REFERENCE_VERSION; identity:MeasuredScoringReport["identity"];
@@ -437,6 +437,73 @@ export function technicalReferenceReportRows(c:any):TechnicalReferenceRow[] {
  for(const row of technicalMainNarrativeRows(c).filter(x=>x.path.startsWith("mixQuality")||x.path.startsWith("performance")||x.path==="scores.overallProduction"))
   rows.push({label:"Gemini main-pass listening: "+row.path,value:"Unreconciled listening context",detail:row.commentary,kind:"listening"});
  return rows;
+}
+
+// Presentation-only helpers. The range is the observed held-out result of the
+// frozen 30-recording reference study, not a universal quality target.
+export const TECHNICAL_REFERENCE_OBSERVED_RANGE="86–93 across 30 held-out professional reference recordings";
+export const technicalMetricDisplayLabels:Record<string,string>={
+ "Spectral reference alignment":"Tonal balance vs. professional references",
+ "Delivered dynamic range (gated LRA)":"Loud-to-soft range (LRA)",
+ "Peak-to-loudness relationship (PLR)":"Punch headroom (PLR)"
+};
+export function reportPlainText(value:string):string {
+ return value.replace(/\b(?:LIMITED_EVIDENCE|PROVISIONAL(?: ESTIMATE)?|provisional(?: estimate)?)\b/gi,"Estimated")
+  .replace(/\bMEASURED_CONFIRMED\b/g,"Measured with listening corroboration")
+  .replace(/\bLISTENING_PRESERVED\b/g,"Listening result retained")
+  .replace(/\bLISTENING_(?:ONLY|ESTIMATE)\b/g,"Listening assessment")
+  .replace(/\bNOT_APPLICABLE\b/g,"Not applicable").replace(/\bDIAGNOSTIC_ONLY\b/g,"Diagnostic only")
+  .replace(/\bUNAVAILABLE\b/g,"Unavailable").replace(/\bSUPPORTED\b/g,"Confirmed")
+  .replace(/\bMEASURED\b/g,"Measured").replace(/\bscoringImpact\s*[:=]?\s*NONE\b/g,"No score adjustment")
+  .replace(/\bBROWSER_PCM_AND_SERVER_ENCODED_BINDING\b/g,"Verified browser audio and uploaded file")
+  .replace(/\bBOUND_WORKER_MEASUREMENTS\b/g,"Verified audio measurements")
+  .replace(/\b([A-Z]+(?:_[A-Z0-9]+)+)\b/g,word=>word.toLowerCase().replaceAll("_"," "));
+}
+const displayAt=(c:any,path:string)=>path.split(".").reduce((v,k)=>v?.[k],c);
+export function officialMeasurementBadge(c:any,path:string):string|null {
+ if(!technicalReferenceReportRows(c).length)return null;
+ const key=technicalKeys.find(k=>paths[k]===path);
+ if(!key)return null;
+ const saved=c.measuredScores as MeasuredScoringReport|undefined,a=saved?.metrics?.[key],m=displayAt(c,path);
+ const row=c.calibrationAudit?.metrics?.[path];
+ const view=getCalibrationMetricPresentation(c,path,m?.score);
+ if(saved?.version!==MEASURED_SCORING_V2||saved.referenceVersion!==AURALIS_REFERENCE_VERSION||saved.identity!=="BROWSER_PCM_AND_SERVER_ENCODED_BINDING"||!validateAuralisNarrativeMeasurements(c.auralisNarrativeMeasurements)||
+    !a||a.path!==path||!a.result||a.rawMeasuredTier!==a.result.score||!finite(a.result.value)||a.measurementConfidence!=="VALIDATED"||
+    m?.technicalListeningConflict||row?.originalApplicable!==true||m?.applicable===false||
+    m?.measurementAuthority!==a.authority||a.decisionAssessmentStatus!==row?.assessmentStatus||row?.contribution!==a.finalContribution||!tiers.includes(a.rawMeasuredTier as MeasuredTier)||view.status!=="SUPPORTED"||view.score===null||view.score!==a.finalContribution)return null;
+ return a.authority==="MEASURED"?"Measured by Auralis"+(a.conflict?" (listening differed)":""):a.authority==="MEASURED_CONFIRMED"?"Measured by Auralis + listening":null;
+}
+export function reportMetricPathForLabel(label:string):string|undefined {
+ const key=technicalKeys.find(k=>label.split(" (")[0]===({spectralMatch:"Spectral Match",dynamicVariety:"Dynamic Variety",transientPunch:"Transient Punch"}[k]));
+ return key?paths[key]:undefined;
+}
+export function reportCorrections(c:any):{observation:string;location:string;consequence:string;impact:string}[] {
+ if(!technicalReferenceReportRows(c).length)return [];
+ const order=["MINOR","NOTICEABLE","MATERIAL","SEVERE"],severity=["MINOR_ISOLATED","NOTICEABLE_LIMITED","RECURRING","STRUCTURAL"],recurrence=["ISOLATED","REPEATED","THROUGHOUT"];
+ const findings:{observation:string;location:string;consequence:string;impact:string;severity:string;recurrence:string}[]=[];
+ for(const row of Object.values(c.calibrationAudit.metrics??{}) as MetricAudit[]){
+  if(!row||typeof row.path!=="string")continue;
+  const match=row.path.match(/^subMetricsCall([123])\./),m=displayAt(c,row.path);
+  if(!match||row.call!==Number(match[1])||row.originalApplicable!==true||!(["MEASURED","SUPPORTED"].includes(row.assessmentStatus??""))||
+    c["subMetricsCall"+row.call+"Failed"]||c.calibrationAudit.callFailures?.[row.call]||!m||m.applicable===false||
+    m.scoringStatus==="DIAGNOSTIC_ONLY"||m.technicalListeningConflict||m.calibrationUnconfirmedMentions?.length||
+    m.calibrationAssessmentStatus!==row.assessmentStatus||Object.values(c.measuredScores?.metrics??{}).some((a:any)=>a?.path===row.path&&a.conflict)||getCalibrationMetricPresentation(c,row.path,m.score).status!=="SUPPORTED")continue;
+  // Revalidate only previously accepted evidence; no raw prose/diagnostics can create a correction.
+  const checked=checkMetricEvidence({...m,strengths:[],weaknesses:m.acceptedWeaknesses},()=>true,true);
+  for(const e of checked.weaknesses)if(e.impact&&e.severity&&e.recurrence) findings.push({...e,impact:e.impact,severity:e.severity,recurrence:e.recurrence});
+ }
+ const key=(v:string)=>v.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+ const seen=new Set<string>();
+ return findings.sort((a,b)=>order.indexOf(b.impact)-order.indexOf(a.impact)||severity.indexOf(b.severity)-severity.indexOf(a.severity)||recurrence.indexOf(b.recurrence)-recurrence.indexOf(a.recurrence)||key(a.location+a.observation).localeCompare(key(b.location+b.observation)))
+  .filter(f=>{const k=key(f.observation)+"|"+key(f.location);if(seen.has(k))return false;seen.add(k);return true;}).slice(0,3);
+}
+// Full measured commentary is preserved in the closed provenance section;
+// the official subscore row does not repeat its raw reference tier.
+export function reportMeasuredListening(c:any,path:string):string {
+ const m=displayAt(c,path);
+ if(getCalibrationMetricPresentation(c,path,m?.score).status!=="SUPPORTED"||m?.technicalListeningConflict)return "Listening assessment not confirmed; see Details & provenance.";
+ const observations=[...(m?.acceptedWeaknesses??[]),...(m?.acceptedStrengths??[])].filter(e=>e&&typeof e.location==="string"&&typeof e.observation==="string");
+ return observations.length?"Listening observations: "+observations.map(e=>e.location+": "+e.observation).join("; "):"No corroborated specific listening observation retained.";
 }
 
 // Production Excel provenance export uses the exact same row contract as the UI.

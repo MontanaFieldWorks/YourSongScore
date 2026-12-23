@@ -6,8 +6,8 @@ import {
 import { getGenreLoudnessBucket, getEchoNestTier, computeReportEchoNestScorecard, computeCategoryScores, computeCategoryPresentations } from "./CritiqueDisplay";
 import { scorePresentationValue, usesIndependentTechnicalReference } from "../lib/scoringCalibration";
 import { CritiqueData, TrackInfo } from "../types";
-import { AuralisTechnicalReferencePanel } from "./EngineeringStudioPage";
-import { describeTechnicalReferenceSelection } from "../lib/measuredScoring";
+import { ReportReadingKey, ReportScoreMark, TechnicalConformanceLine } from "./EngineeringStudioPage";
+import { describeTechnicalReferenceSelection, reportCorrections } from "../lib/measuredScoring";
 import { selectAuralisHybridInputs } from "../lib/mudPreventionDiagnostic";
 
 interface CritiqueSummaryProps {
@@ -195,6 +195,30 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
     };
   }, [isRevealed]);
 
+  if (usesIndependentTechnicalReference(critique)) {
+    const headlineViews=[presentations.streamingReadiness,presentations.sonicSoundprint,presentations.structuralEngagement,presentations.compositionalDepth];
+    const fixes=reportCorrections(critique);
+    return <section data-report-summary className="w-full max-w-4xl mx-auto p-2 sm:p-4 text-white space-y-3">
+      <header className="flex items-start justify-between gap-2"><div className="min-w-0">
+        <h1 className="text-lg font-bold break-words">{trackInfo?.name||"Song analysis"}</h1>
+        {trackInfo?.artist&&<p className="text-sm text-slate-300">{trackInfo.artist}</p>}
+      </div>{onClear&&<button aria-label="Close summary" className="p-2" onClick={onClear}><X size={18}/></button>}</header>
+      <ReportReadingKey/>
+      <div className="grid grid-cols-2 gap-2">
+        {categories.map((cat,i)=><article key={cat.title} className="min-w-0 rounded-lg border border-slate-600 bg-slate-900/60 px-3 py-2">
+          <h2 className="text-sm font-semibold leading-snug">{cat.title}</h2>
+          <div className={cat.textColor+" text-2xl tabular-nums"}><ReportScoreMark view={headlineViews[i]}/></div>
+          {i===1&&<TechnicalConformanceLine critique={critique}/>}
+          {i===3&&<p className="text-xs text-slate-300">Not part of the overall score</p>}
+        </article>)}
+      </div>
+      <section aria-label="What to address first"><h2 className="font-semibold mb-1">What to address first</h2>
+        {fixes.length?<ol className="space-y-1.5 text-sm leading-snug list-decimal pl-5">{fixes.map((f,i)=><li key={i}><strong>{f.location}:</strong> {f.observation} — {f.consequence}</li>)}</ol>:<p className="text-sm text-slate-300">No supported, located corrections identified. This does not establish that the mix has no problems.</p>}
+      </section>
+      <button className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 font-semibold flex items-center justify-center gap-2" onClick={onViewFullAudit}>View full analysis <ArrowRight size={16}/></button>
+    </section>;
+  }
+
   return (
     <motion.div 
       initial={{ opacity: 0, scale: 0.98, y: 15 }}
@@ -375,7 +399,7 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
           
           {describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-2">{describeTechnicalReferenceSelection(critique)}</p>}
 
-          <AuralisTechnicalReferencePanel critique={critique} compact/>
+
 
           {/* MODULE 1: 30s Skip & Playout Simulator */}
           <div className="flex gap-4 items-stretch group/mod">

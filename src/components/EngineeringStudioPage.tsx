@@ -1,4 +1,5 @@
-import { technicalSpectralObservationRows, technicalReferenceReportRows } from "../lib/measuredScoring";
+import { technicalSpectralObservationRows, technicalReferenceReportRows, technicalMetricDisplayLabels, TECHNICAL_REFERENCE_OBSERVED_RANGE, reportPlainText, officialMeasurementBadge, reportMetricPathForLabel } from "../lib/measuredScoring";
+import { scorePresentationValue, type ScorePresentation, getCalibrationMetricPresentation, usesIndependentTechnicalReference, technicalMainNarrativeRows } from "../lib/scoringCalibration";
 import React, { useState, useEffect, useRef } from "react";
 import FFT from "fft.js";
 import { selectAuralisHybridInputs } from "../lib/mudPreventionDiagnostic";
@@ -10,37 +11,87 @@ import {
   AudioLines, Gauge, Speaker, Tags, Antenna, LayoutDashboard, DraftingCompass, Lightbulb
 } from "lucide-react";
 
-// The same saved assessment rows drive summary, full report, studio and Excel.
+export function ReportScoreMark({view}:{view:ScorePresentation}) {
+ const n=scorePresentationValue(view);
+ const estimated=view.status==="PROVISIONAL"&&n!==null;
+ return <span data-score-status={estimated?"estimated":view.status==="SUPPORTED"?"confirmed":"withheld"}
+   className={estimated?"inline-flex items-baseline gap-1 rounded-md border border-slate-300 px-1.5 py-0.5 bg-transparent":"inline-flex items-baseline gap-1 font-bold"}>
+  {n??<small className="text-xs font-medium">{view.status==="NOT_APPLICABLE"?"N/A":"Unavailable"}</small>}{estimated&&<small className="text-xs font-medium">est.</small>}
+ </span>;
+}
+export function ReportReadingKey() {
+ return <aside aria-label="How to read this report" className="rounded-lg border border-slate-600 bg-slate-900/50 px-3 py-2 text-sm text-slate-200">
+  <h2 className="font-semibold mb-1">How to read this report</h2>
+  <div className="flex flex-wrap gap-x-4 gap-y-1 items-center">
+   <span aria-label="Example confirmed score"><ReportScoreMark view={{score:85,estimate:null,status:"SUPPORTED"}}/> Confirmed</span>
+   <span aria-label="Example estimated score"><ReportScoreMark view={{score:null,estimate:85,status:"PROVISIONAL"}}/> Estimated (not enough evidence to confirm)</span>
+   <span className="text-teal-200 rounded border border-teal-500/40 px-1.5">Measured by Auralis</span>
+  </div>
+  <p className="text-xs text-slate-300 mt-1">A measurement can support a score; listening may still be needed to confirm an audible weakness.</p>
+ </aside>;
+}
+export function TechnicalConformanceLine({critique}:{critique:any}) {
+ const summary=technicalReferenceReportRows(critique)[0];
+ if(!summary)return null;
+ return <p className="text-xs text-teal-200 leading-snug" data-report-conformance>
+  Technical conformance: <strong>{summary.value}</strong>{typeof summary.value==="number"? " ("+TECHNICAL_REFERENCE_OBSERVED_RANGE+")":""}. Separate from quality scores.
+ </p>;
+}
+export function ReportDetailsProvenance({critique,studio=false}:{critique:any;studio?:boolean}) {
+ const rows=technicalReferenceReportRows(critique);
+ if(!rows.length)return null;
+ const [summary]=rows;
+ const metrics=rows.filter(r=>r.kind==="component"),facts=rows.filter(r=>r.kind==="fact");
+ const contexts=technicalMainNarrativeRows(critique);
+ return <details className="rounded-lg border border-slate-600 p-3 text-sm text-slate-300 space-y-3" data-report-provenance>
+  <summary className="cursor-pointer font-semibold text-slate-100">Details &amp; provenance</summary>
+  <p>{reportPlainText(summary.detail)}</p>
+  {!studio&&<p>Full reference tiers and detailed comparisons are in Engineering Studio and Excel.</p>}
+  {studio&&<div className="space-y-2">{metrics.map(row=><div key={row.label}>
+   <h4 className="font-semibold">{technicalMetricDisplayLabels[row.label]??row.label}: {row.value}</h4>
+   <p>{reportPlainText(row.detail)}</p>
+   {row.label==="Spectral reference alignment"&&typeof row.value==="number"&&row.value<85&&<p>Raw reference departure; the official Spectral Match is governed by listening corroboration.</p>}
+   {row.label==="Peak-to-loudness relationship (PLR)"&&<p>Sample peak relative to loudness, not perceived punch or true peak.</p>}
+  </div>)}</div>}
+  <h4 className="font-semibold">Official measured-score lineage</h4>
+  {["Spectral Match","Dynamic Variety","Transient Punch"].map(label=>{
+   const path=reportMetricPathForLabel(label)!;
+   const entry=Object.values(critique.measuredScores?.metrics??{}).find((m:any)=>m?.path===path) as any;
+   const badge=officialMeasurementBadge(critique,path);
+   if(!entry)return <p key={label}>{label}: measurement authority unavailable.</p>;
+   return <div key={label}><strong>{label}:</strong> {badge??"No confirmed measured-score badge."} {badge?"The official number has verified measurement authority.":entry.authority==="LISTENING_PRESERVED"?"The evidence-reviewed listening result was retained.":entry.authority==="LISTENING_ONLY"||entry.authority==="LISTENING_ESTIMATE"?"Listening assessment only.":"See the Excel lineage for the evidence and decision."}
+     {studio&&entry.measuredCommentary&&<p>{reportPlainText(entry.measuredCommentary)}</p>}</div>;
+  })}
+  <h4 className="font-semibold text-teal-200">Auralis engineering observations (no additional score adjustment)</h4>
+  {facts.map((row,i)=><p key={i}><strong>{row.label}:</strong> {reportPlainText(row.detail)}</p>)}
+  {facts.some(row=>row.value==="Measured observation")&&(["lowEnd","midrange","highEnd"] as const).map(key=>{
+   const value=critique.technicalAuthorityFindings?.[key];
+   return typeof value==="string"?<p key={key}><strong>{key==="lowEnd"?"Low frequencies":key==="highEnd"?"High frequencies":"Midrange"}:</strong> {reportPlainText(value)}</p>:null;
+  })}
+  {contexts.length>0&&<div className="space-y-1"><h4 className="font-semibold">Other things the listener noticed (unconfirmed)</h4>
+   {contexts.map(row=><p key={row.path}><strong>{row.path.split(".").pop()?.replace(/([a-z])([A-Z])/g,"$1 $2")}:</strong> {reportPlainText(row.commentary)}</p>)}
+  </div>}
+  {studio&&<p>Full scoring and measurement lineage is available in the Excel report.</p>}
+ </details>;
+}
+// Full panel is displayed only in Engineering Studio; the saved row contract
+// and the Excel export remain unchanged.
 export function AuralisTechnicalReferencePanel({critique,compact=false}:{critique:any;compact?:boolean}) {
  const rows=technicalReferenceReportRows(critique);
  if(!rows.length)return null;
- const summary=rows[0],metrics=rows.filter(r=>r.kind==="component"),
-  facts=rows.filter(r=>r.kind==="fact"),listening=rows.filter(r=>r.kind==="listening");
- const prominent=facts.filter(r=>r.label==="Localized tonal observations"||r.label==="Spectral distribution"||r.label==="Low-band stereo compatibility"||r.value==="Unavailable");
+ const summary=rows[0];
+ if(compact)return <TechnicalConformanceLine critique={critique}/>;
+ const path=reportMetricPathForLabel("Spectral Match")!;
+ const view=getCalibrationMetricPresentation(critique,path,critique.subMetricsCall1?.spectralMatch?.score);
+ const badge=officialMeasurementBadge(critique,path);
  return <section className="rounded-2xl border border-teal-400/30 bg-[#101c21] p-4 md:p-5 space-y-3 text-left" aria-label={summary.label}>
   <div className="flex flex-wrap items-baseline justify-between gap-2">
-   <h3 className="font-semibold uppercase tracking-wide text-teal-200">{summary.label}</h3>
+   <h3 className="font-semibold text-teal-200">{summary.label}</h3>
    <span className="font-bold text-2xl text-white tabular-nums">{summary.value}{typeof summary.value==="number"?"/100":""}</span>
   </div>
-  <p className="text-xs text-slate-300">{summary.detail}</p>
-  <div className="grid gap-2 sm:grid-cols-3">{metrics.map(row=><div key={row.label} className="rounded-xl bg-black/20 p-3">
-   <div className="text-xs text-slate-300">{row.label}</div>
-   <div className="text-xl font-semibold text-teal-100 tabular-nums">{row.value}</div>
-   {!compact&&<p className="text-xs text-slate-400 mt-1">{row.detail}</p>}
-  </div>)}</div>
-  <div className="space-y-2">
-   <h4 className="font-semibold text-sm text-teal-200">Auralis engineering observations — no additional score adjustment</h4>
-   {prominent.map((row,i)=><p key={i} className="text-xs text-slate-300"><strong>{row.label}:</strong> {row.detail}</p>)}
-   <details className="text-xs text-slate-300 space-y-1"><summary className="cursor-pointer">Measurement details and diagnostic reference comparisons</summary>
-    {compact&&metrics.map(row=><p key={row.label}><strong>{row.label}:</strong> {row.detail}</p>)}
-    {facts.filter(row=>!prominent.includes(row)).map((row,i)=><p key={i}><strong>{row.label}:</strong> {row.detail}</p>)}
-   </details>
-  </div>
-  {listening.length>0&&<details className="text-xs text-amber-200 space-y-1" open={!compact}>
-   <summary className="cursor-pointer font-semibold">Separate Gemini listening context — not measured facts</summary>
-   {listening.map((row,i)=><p key={i}><strong>{row.label}:</strong> {row.detail}</p>)}
-  </details>}
-  <p className="text-xs text-slate-400">Existing Sonic Soundprint, production, performance and musical scores retain their original mixed/listening authority and weights.</p>
+  <p className="text-sm text-slate-300">Equal-weight comparison with professional references; all three measurements required. Observed range: {TECHNICAL_REFERENCE_OBSERVED_RANGE}. Not a mix-quality or streaming-readiness score.</p>
+  <p className="flex flex-wrap items-center gap-2 text-white"><strong>Official Spectral Match:</strong> <ReportScoreMark view={view}/>{badge&&<span className="text-xs text-teal-200 border border-teal-500/40 rounded px-1.5">{badge}</span>}</p>
+  <ReportDetailsProvenance critique={critique} studio/>
  </section>;
 }
 
@@ -741,7 +792,7 @@ const generateHarmonicNodes = () => {
             <div className="lg:col-span-9" id="active-viewport-analyzer-container">
 
 
-              {activeView==="harmonic"&&technicalSpectralObservationRows(critique).length>0&&<details className="mt-3 text-xs text-slate-300"><summary>Local spectral observations and reference comparisons (diagnostic only)</summary>{technicalSpectralObservationRows(critique).map((row,i)=><p key={i}>{row}</p>)}</details>}
+              {!usesIndependentTechnicalReference(critique)&&activeView==="harmonic"&&technicalSpectralObservationRows(critique).length>0&&<details className="mt-3 text-xs text-slate-300"><summary>Local spectral observations and reference comparisons (diagnostic only)</summary>{technicalSpectralObservationRows(critique).map((row,i)=><p key={i}>{row}</p>)}</details>}
 
               {/* VIEW 1: Boston-reference Harmonic Spectral Resolution. The
                   screenshot is the visible specification: ONE measured plot,
