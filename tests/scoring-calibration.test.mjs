@@ -603,7 +603,7 @@ test("Phase 1C conservative MP3 format eligibility and server/browser integratio
  assert.equal(hasMeasuredMp3FrameSequence(b),true);assert.equal(hasMeasuredMp3FrameSequence(b.slice(0,420)),false);assert.equal(hasMeasuredMp3FrameSequence(new Uint8Array(834)),false);
  const server=await readFile(new URL("../server.ts",import.meta.url),"utf8"),app=await readFile(new URL("../src/App.tsx",import.meta.url),"utf8");
  assert.ok(server.includes("const measuredScoringEnabled=()=>isMeasuredScoringEnabled(process.env);"));
- assert.equal((server.match(/if \(!isA2PilotRequest\(\)\) initializeCalibrationAudit\([^\n]+measuredScoringEnabled\(\),technicalAuthorityEnabled\(\)\)/g)||[]).length,3);
+ assert.equal((server.match(/if \(!isA2PilotRequest\(\)\) initializeCalibrationAudit\([^\n]+measuredScoringEnabled\(\),technicalAuthorityEnabled\(\),independentTechnicalReferenceEnabled\(\)\)/g)||[]).length,3);
  assert.ok(server.includes("readMeasuredMp3FrameSampleRate(req.file.buffer)"));
  assert.ok(server.includes("req.file.size,frameRate!==null,frameRate"));
  assert.ok(app.includes("isMeasuredScoringPolicy(critique)?null:revised"));
@@ -1820,4 +1820,344 @@ test("PR151 legacy Locker URL fallback completes only fresh expanded reports, wi
  assert.match(source,/if \(!critiqueToUse && track.status === "analyzed"\) \{[\s\S]*?setErrorMsg\("The saved detailed report is unavailable\.[^]*?return;/);
  const doc=await readFile("README.md","utf8");
  assert.match(doc,/MANUAL_OVERRIDE.*SCORE_DERIVED_FLOW.*lineage-label correction/);
+});
+
+// Independent Auralis reference reporting is deliberately not a new official
+// score policy. All of these tests use synthetic bindings and archived numeric
+// controls only; no audio, provider SDK, API key or network request is needed.
+import { TECHNICAL_REFERENCE_VERSION, usesIndependentTechnicalReference, isIndependentTechnicalReferenceEnabled } from "../src/lib/scoringCalibration.ts";
+import { technicalReferenceReportRows, appendTechnicalReferenceProvenance, TECHNICAL_REFERENCE_TITLE, officialMeasurementBadge, reportCorrections, reportPlainText, technicalMetricDisplayLabels } from "../src/lib/measuredScoring.ts";
+import ExcelJS from "exceljs";
+import { build as bundleForRender } from "esbuild";
+import { createRequire } from "node:module";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const enableIndependent=(f)=>{f.c.calibrationAudit.technicalReferenceVersion=TECHNICAL_REFERENCE_VERSION;return f;};
+const referenceValues=c=>technicalReferenceReportRows(c).filter(r=>r.kind==="summary"||r.kind==="component").map(r=>r.value);
+function rebound(f,measurements=f.packet.measurements,selected=directTechnicalReferencePair("COUNTRY")){
+ f.packet.measurements=measurements;
+ f.c.auralisNarrativeMeasurements=measurements;
+ f.c.technicalReferenceSelection=selectTechnicalReference(f.c.vibe,selected);
+ f.c.measuredScoringCandidate=buildMeasuredCandidate(f.c.technicalReferenceSelection.selected,measurements,f.file.size,true,44100,"measured-scoring-v2");
+ return f;
+}
+
+test("independent reference policy is literal default OFF, requires both predecessor flags and never retrofits existing audits",async()=>{
+ const measured={YSS_AURALIS_MEASURED_SCORING:"true"},technical={...measured,YSS_AURALIS_TECHNICAL_AUTHORITY:"true"};
+ const enabled={...technical,YSS_AURALIS_INDEPENDENT_TECHNICAL_REFERENCE:"true"};
+ for(const env of [{},measured,technical,{...enabled,YSS_AURALIS_MEASURED_SCORING:"false"},{...enabled,YSS_AURALIS_TECHNICAL_AUTHORITY:"false"},{...enabled,YSS_AURALIS_INDEPENDENT_TECHNICAL_REFERENCE:"TRUE"},{...enabled,YSS_AURALIS_INDEPENDENT_TECHNICAL_REFERENCE:true}])assert.equal(isIndependentTechnicalReferenceEnabled(env),false);
+ assert.equal(isIndependentTechnicalReferenceEnabled(enabled),true);
+ const historical={};initializeCurrentCalibrationAudit(historical,true,true,false);
+ const frozen=JSON.stringify(historical);initializeCurrentCalibrationAudit(historical,true,true,true);
+ assert.equal(JSON.stringify(historical),frozen);
+ assert.equal(usesIndependentTechnicalReference(historical),false);
+ for(const [m,t,i,expected] of [[true,true,true,true],[true,false,true,false],[false,true,true,false],["measured-scoring-v1",true,true,false],[true,true,false,false]]){
+  const c={};initializeCurrentCalibrationAudit(c,m,t,i);assert.equal(usesIndependentTechnicalReference(c),expected);
+ }
+ const server=await readFile("server.ts","utf8");
+ assert.match(server,/independentTechnicalReferenceEnabled=\(\)=>isIndependentTechnicalReferenceEnabled\(process.env\)&&!isA2PilotRequest\(\)/);
+ assert.equal((server.match(/if \(!isA2PilotRequest\(\)\) initializeCalibrationAudit\([^\n]+independentTechnicalReferenceEnabled\(\)\)/g)||[]).length,3);
+ assert.match(server,/independentTechnicalReference: independentTechnicalReferenceEnabled\(\)/);
+});
+
+test("independent authority: archived Country measurement replay returns 91 independently of model tiers, missing nodes, and failed detailed calls",()=>{
+ const f=enableIndependent(retryB2Fixture());
+ const baseline=retryB2Fixture();
+ completeMeasuredReport(baseline.c,baseline.file,baseline.packet,baseline.lineage);
+ completeMeasuredReport(f.c,f.file,f.packet,f.lineage,()=>"Synthetic local prominence; no audible defect established.");
+ assert.deepEqual(referenceValues(f.c),[91,88,93,93]);
+ assert.equal(f.c.technicalReferenceAssessment.summary,91);
+ assert.equal(f.c.technicalReferenceAssessment.scoringImpact,"NONE");
+ assert.equal(f.c.technicalReferenceAssessment.family,"COUNTRY");
+ assert.equal(f.c.technicalReferenceAssessment.referenceCount,15);
+ assert.deepEqual(f.c.technicalReferenceAssessment.releaseYears,{min:1977,max:2026});
+ assert.deepEqual(getCalibrationParentResults(f.c),getCalibrationParentResults(baseline.c));
+ assert.deepEqual(getCalibrationScoreViews(f.c),getCalibrationScoreViews(baseline.c));
+ assert.deepEqual(getMeasuredCompositeShares(f.c),getMeasuredCompositeShares(baseline.c));
+ for(const k of ["spectralMatch","dynamicVariety","transientPunch"])assert.equal(f.c.measuredScores.metrics[k].finalContribution,baseline.c.measuredScores.metrics[k].finalContribution);
+ assert.match(f.c.subMetricsCall1.spaceAndDensity.commentary,/Auralis: .*Gemini listening assessment:/);
+ assert.match(f.c.subMetricsCall1.paletteCohesion.technicalFact,/Relative shares/);
+ assert.equal(baseline.c.technicalReferenceAssessment,undefined);
+ assert.deepEqual(technicalReferenceReportRows(baseline.c),[]);
+ const variants=[
+  c=>{delete c.subMetricsCall1;delete c.subMetricsCall2;delete c.subMetricsCall3;c.subMetricsCall1Failed=c.subMetricsCall2Failed=c.subMetricsCall3Failed=true;},
+  c=>{for(const key of Object.keys(c.calibrationAudit.metrics))if(key.startsWith("subMetricsCall"))delete c.calibrationAudit.metrics[key];},
+  c=>{c.subMetricsCall1.spectralMatch.applicable=false;c.calibrationAudit.metrics["subMetricsCall1.spectralMatch"].originalApplicable=false;},
+  c=>{c.subMetricsCall1.spectralMatch.technicalListeningConflict=true;c.subMetricsCall1.spectralMatch.acceptedWeaknesses=[{...weakness,severity:"STRUCTURAL",impact:"SEVERE",recurrence:"THROUGHOUT"}];},
+  c=>{for(const row of Object.values(c.calibrationAudit.metrics)){row.mappedScore=96;row.originalTier="EXCEPTIONAL";}},
+ ];
+ for(const mutate of variants){
+  const a=enableIndependent(retryB2Fixture()),b=retryB2Fixture();mutate(a.c);mutate(b.c);
+  completeMeasuredReport(a.c,a.file,a.packet,a.lineage);completeMeasuredReport(b.c,b.file,b.packet,b.lineage);
+  assert.deepEqual(referenceValues(a.c),[91,88,93,93]);
+  assert.deepEqual(getCalibrationParentResults(a.c),getCalibrationParentResults(b.c));
+  assert.deepEqual(getCalibrationScoreViews(a.c),getCalibrationScoreViews(b.c));
+  for(const k of ["spectralMatch","dynamicVariety","transientPunch"])assert.equal(a.c.measuredScores.metrics[k].finalContribution,b.c.measuredScores.metrics[k].finalContribution);
+ }
+});
+
+test("independent reference reporting rejects invalid identity, selection, policy, candidate and malformed packet; never invents zero",()=>{
+ const invalid=[
+  f=>{f.lineage.pcmIdentityStatus="UNVERIFIED";},f=>{f.lineage.workerSamples++;},f=>{f.packet.encodedSha256="bad";},
+  f=>{f.file.name="synthetic.wav";},f=>{f.file.size++;},f=>{f.c.measuredScoringCandidate.referenceVersion="forged";},
+  f=>{f.c.measuredScoringCandidate.results.spectralMatch.score=96;},
+  f=>{f.c.technicalReferenceSelection.family="ROCK";},
+  f=>{f.packet.measurements={...f.packet.measurements,loudnessRangeLu:99};},
+  f=>{f.c.auralisNarrativeMeasurements={...f.c.auralisNarrativeMeasurements,bandPowerSharePct:[NaN]};},
+  f=>{delete f.c.measuredScoringCandidate;},
+ ];
+ for(const mutate of invalid){
+  const f=enableIndependent(retryB2Fixture());mutate(f);let localCalls=0;
+  completeMeasuredReport(f.c,f.file,f.packet,f.lineage,()=>{localCalls++;return "UNBOUND FACT";});
+  assert.deepEqual(referenceValues(f.c),["Unavailable","Unavailable","Unavailable","Unavailable"]);
+  assert.equal(f.c.technicalReferenceAssessment.identity,"UNAVAILABLE");
+  assert.equal(localCalls,0);
+  assert.doesNotMatch(JSON.stringify(technicalReferenceReportRows(f.c)),/UNBOUND FACT/);
+ }
+ const legacy=enableIndependent(retryB2Fixture());legacy.c.calibrationAudit.technicalReferenceVersion="unknown";
+ completeMeasuredReport(legacy.c,legacy.file,legacy.packet,legacy.lineage);
+ assert.deepEqual(technicalReferenceReportRows(legacy.c),[]);
+ const url=enableIndependent(retryB2Fixture());delete url.c.auralisNarrativeMeasurements;
+ assert.equal(completeLockerUrlReport(url.c,{}),true);
+ assert.deepEqual(referenceValues(url.c),["Unavailable","Unavailable","Unavailable","Unavailable"]);
+});
+
+test("partial measurement and unsupported families remain explicit; no alternate family substitution, no partial denominator",()=>{
+ const partial=enableIndependent(retryB2Fixture());
+ rebound(partial,{...partial.packet.measurements,loudnessRangeLu:null});
+ completeMeasuredReport(partial.c,partial.file,partial.packet,partial.lineage);
+ assert.deepEqual(referenceValues(partial.c),["Unavailable",88,"Unavailable",93]);
+ const folk=enableIndependent(retryB2Fixture());
+ rebound(folk,folk.packet.measurements,{genre:"Folk / Singer-Songwriter",subgenre:"Traditional Folk"});
+ completeMeasuredReport(folk.c,folk.file,folk.packet,folk.lineage);
+ assert.deepEqual(referenceValues(folk.c),["Unavailable","Unavailable","Unavailable","Unavailable"]);
+ assert.equal(folk.c.technicalReferenceAssessment.identity,"BROWSER_PCM_AND_SERVER_ENCODED_BINDING");
+ assert.equal(folk.c.technicalReferenceAssessment.family,"FOLK_ACOUSTIC");
+ assert.equal(folk.c.technicalReferenceAssessment.referenceCount,0);
+ assert.ok(technicalReferenceReportRows(folk.c).some(r=>r.label==="Signal and dynamics"&&r.detail.includes("-12.16 LUFS")));
+ assert.ok(technicalReferenceReportRows(folk.c).some(r=>r.detail.includes("shadow only (no scoring impact)")));
+});
+
+test("six archived controls replay through actual independent finalization; raw Tier 71 remains a deviation, not a quality deduction",()=>{
+ for(const [label,family,b,lra,crest,lufs,peak,,expected] of phase1eControls){
+  const f=enableIndependent(retryB2Fixture());
+  rebound(f,{...f.packet.measurements,bandPowerSharePct:b,lowToUpperDb:10*Math.log10(b[1]/b.slice(3).reduce((a,v)=>a+v,0)),loudnessRangeLu:lra,crestFactorDb:crest,integratedLufs:lufs,samplePeakDbfs:peak},directTechnicalReferencePair(family));
+  completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+  assert.deepEqual(referenceValues(f.c),[Math.round(expected.reduce((a,b)=>a+b,0)/3),...expected],label);
+  if(label==="Country"){
+   assert.equal(f.c.measuredScores.metrics.spectralMatch.finalContribution,85);
+   assert.equal(f.c.measuredScores.metrics.spectralMatch.decisionAssessmentStatus,"LIMITED_EVIDENCE");
+   assert.match(technicalReferenceReportRows(f.c)[1].detail,/not an audible defect or artistic-quality verdict/);
+  }
+ }
+});
+
+test("saved independent report is immutable, fails closed on inconsistent summary and preserves listening concerns",()=>{
+ const f=enableIndependent(retryB2Fixture());
+ completeMeasuredReport(f.c,f.file,f.packet,f.lineage,()=>"Synthetic linked local prominence");
+ const serialized=JSON.stringify(f.c),saved=JSON.parse(serialized);
+ assert.deepEqual(referenceValues(saved),[91,88,93,93]);
+ assert.equal(completeMeasuredReport(saved,null,null,null),false);
+ assert.equal(JSON.stringify(saved),serialized);
+ const rows=technicalReferenceReportRows(saved);
+ assert.ok(rows.some(r=>r.kind==="listening"&&r.label.startsWith("Gemini main-pass listening:")&&r.detail==="Original listening concern"));
+ assert.ok(rows.some(r=>r.kind==="fact"&&r.detail==="Synthetic linked local prominence"));
+ assert.equal(JSON.stringify(saved),serialized);
+ saved.technicalReferenceAssessment.summary=100;
+ assert.deepEqual(referenceValues(saved),["Unavailable",88,93,93]);
+ saved.technicalReferenceAssessment.metrics.spectralMatch.tier=93;
+ assert.deepEqual(referenceValues(saved),["Unavailable","Unavailable",93,93]);
+ saved.technicalReferenceAssessment.identity="UNAVAILABLE";
+ assert.deepEqual(referenceValues(saved),["Unavailable","Unavailable","Unavailable","Unavailable"]);
+});
+
+test("independent reference panel SSR and real Excel provenance round-trip have identical scores, disclosures and missing-state presentation",async()=>{
+ const bundle=await bundleForRender({stdin:{contents:'export {AuralisTechnicalReferencePanel} from "./src/components/EngineeringStudioPage.tsx";',resolveDir:process.cwd()},bundle:true,write:false,platform:"node",format:"cjs",packages:"external",logLevel:"silent"});
+ const mod={exports:{}};
+ new Function("require","module","exports",bundle.outputFiles[0].text)(createRequire(import.meta.url),mod,mod.exports);
+ const Panel=mod.exports.AuralisTechnicalReferencePanel;
+ for(const available of [true,false]){
+  const f=enableIndependent(retryB2Fixture());
+  if(!available)f.lineage.status="UNVERIFIED";
+  completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+  const rows=technicalReferenceReportRows(f.c);
+  const html=renderToStaticMarkup(React.createElement(Panel,{critique:f.c}));
+  assert.ok(html.includes(TECHNICAL_REFERENCE_TITLE));assert.ok(html.includes(available?"91/100":"Unavailable"));
+  const compact=renderToStaticMarkup(React.createElement(Panel,{critique:f.c,compact:true}));
+  assert.ok(compact.includes(available?"91":"Unavailable"));assert.doesNotMatch(compact,/Details &amp; provenance|Tonal balance vs/);
+  const wb=new ExcelJS.Workbook(),sheet=wb.addWorksheet("Scoring Provenance");
+  sheet.columns=["path","finalScore","assessmentStatus","changes"].map(key=>({header:key,key}));
+  appendTechnicalReferenceProvenance(f.c,sheet);
+  const saved=new ExcelJS.Workbook();await saved.xlsx.load(await wb.xlsx.writeBuffer());
+  const actual=saved.getWorksheet("Scoring Provenance");
+  for(const [i,row] of rows.entries()){
+   assert.deepEqual(actual.getRow(i+3).values.slice(1),[row.label,row.value,row.kind,row.detail]);
+   if(row.kind==="component") assert.ok(html.includes(technicalMetricDisplayLabels[row.label]),row.label);
+   if(row.kind==="fact") assert.ok(html.includes(row.label),row.label);
+  }
+  const country=enableIndependent(retryB2Fixture());
+ const [,family,b,lra,crest,lufs,peak]=phase1eControls.find(x=>x[0]==="Country");
+ rebound(country,{...country.packet.measurements,bandPowerSharePct:b,lowToUpperDb:10*Math.log10(b[1]/b.slice(3).reduce((a,v)=>a+v,0)),loudnessRangeLu:lra,crestFactorDb:crest,integratedLufs:lufs,samplePeakDbfs:peak},directTechnicalReferencePair(family));
+ completeMeasuredReport(country.c,country.file,country.packet,country.lineage);
+ const countryHtml=renderToStaticMarkup(React.createElement(Panel,{critique:country.c}));
+ assert.match(countryHtml,/Raw reference departure; the official Spectral Match is governed by listening corroboration/);
+ assert.match(countryHtml,/Tonal balance vs\. professional references: 71/);
+ assert.equal(renderToStaticMarkup(React.createElement(Panel,{critique:retryB2Fixture().c})),"");
+ }
+ assert.match(await readFile("src/components/EngineeringStudioPage.tsx","utf8"),/<AuralisTechnicalReferencePanel critique=\{critique\}/);
+ for(const component of ["CritiqueSummary","CritiqueDisplay"])assert.doesNotMatch(await readFile("src/components/"+component+".tsx","utf8"),/<AuralisTechnicalReferencePanel/);
+ const display=await readFile("src/components/CritiqueDisplay.tsx","utf8");
+ assert.match(display,/appendTechnicalReferenceProvenance\(critique,wsCalibration\)/);
+ assert.match(display,/const technicalReferenceRows = technicalReferenceReportRows\(critique\)/);
+ assert.match(display,/wsEngineering.getCell\(engRow,3\).value=row.value/);
+ assert.match(display,/addAggRow\(colors,row.label, row.value,row.detail,true\)/);
+});
+
+test("independent low-band stereo facts reject mismatched adapter evidence, while valid archived counts remain diagnostic",()=>{
+ const make=()=>{
+  const f=enableIndependent(retryB2Fixture());
+  const m=f.packet.measurements;
+  const totalFrames=Math.max(1,Math.floor((m.sampleCount-4096)/2048)+1);
+  f.c.auralisExecution={status:"AVAILABLE",reason:"VALIDATED_ENGINEERING_EVIDENCE",scoringImpact:"NONE"};
+  f.c.auralisEngineering={schemaVersion:"auralis-stage3d1-evidence-v1",scoringImpact:"NONE",scoringAdapter:{status:"DISABLED_PENDING_STAGE_3D_2",adjustments:[]},metrics:{
+   lowToUpperDb:m.lowToUpperDb,bandPowerSharePct:m.bandPowerSharePct,
+   stereoObservations:[{label:"20–60 Hz",totalFrames,validFrames:4488,negativeFrames:55,cancellationFrames:0,minMonoChangeDb:-13.10,maxAbsAsymmetryDb:14.64},
+    {label:"60–250 Hz",totalFrames,validFrames:4489,negativeFrames:353,cancellationFrames:0,minMonoChangeDb:-19.33,maxAbsAsymmetryDb:10.21}]
+  }};
+  return f;
+ };
+ const good=make();completeMeasuredReport(good.c,good.file,good.packet,good.lineage);
+ assert.match(good.c.technicalAuthorityFindings.stereo,/55 negative correlation frames/);
+ assert.match(good.c.technicalAuthorityFindings.stereo,/353 negative correlation frames/);
+ assert.match(good.c.technicalAuthorityFindings.stereo,/not a verdict about width or defect/);
+ for(const mutate of [
+  c=>{c.auralisExecution.status="UNAVAILABLE";},
+  c=>{c.auralisEngineering.metrics.bandPowerSharePct=[1,2,3,4,5,6,79];},
+  c=>{c.auralisEngineering.metrics.stereoObservations[0].totalFrames++;},
+  c=>{c.auralisEngineering.metrics.stereoObservations[0].minMonoChangeDb=1;},
+  c=>{c.auralisEngineering.metrics.stereoObservations[0].negativeFrames=9999;},
+ ]){
+  const f=make();mutate(f.c);completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+  assert.equal(f.c.technicalAuthorityFindings.stereo,"Validated low-band stereo observations unavailable.");
+  assert.deepEqual(referenceValues(f.c),[91,88,93,93]);
+ }
+ const mono=make();const m={...mono.packet.measurements,channelCount:1};
+ rebound(mono,m);mono.lineage.workerChannels=mono.lineage.decodedChannels=1;
+ completeMeasuredReport(mono.c,mono.file,mono.packet,mono.lineage);
+ assert.equal(mono.c.technicalAuthorityFindings.stereo,"Mono recording; stereo fold-down not applicable.");
+ assert.deepEqual(referenceValues(mono.c),[91,88,93,93]);
+});
+
+test("M4 summary corrections rank only accepted confirmed applicable located weaknesses and fail closed",()=>{
+ const f=enableIndependent(retryB2Fixture());completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c;
+ const make=(observation,impact,location="Verse 2",confidence="CLEAR")=>({observation,location,consequence:"The phrase loses definition.",confidence,sourceNames:[],lyricPhrase:"",severity:impact==="SEVERE"?"STRUCTURAL":"NOTICEABLE_LIMITED",recurrence:impact==="SEVERE"?"THROUGHOUT":"ISOLATED",impact});
+ const first=c.subMetricsCall1.paletteCohesion,second=c.subMetricsCall1.aestheticDesign;
+ // Use the real finalized assessment and inject accepted synthetic fixtures only.
+ first.acceptedWeaknesses=[make("Small phrase issue","MINOR"),make("Strong mask","SEVERE","Chorus"),make("Unsupported","SEVERE","Chorus","PROBABLE"),make("No location","SEVERE","unknown")];
+ second.acceptedWeaknesses=[make("Strong mask","SEVERE","Chorus"),make("Material loss","MATERIAL","Bridge"),make("Noticeable phrase","NOTICEABLE","Verse 1")];
+ first.weaknesses=[make("RAW NOT ACCEPTED","SEVERE","Intro")];
+ const before=JSON.stringify(c);
+ assert.deepEqual(reportCorrections(c).map(v=>v.observation),["Strong mask","Material loss","Noticeable phrase"]);
+ assert.equal(JSON.stringify(c),before);
+ second.technicalListeningConflict=true;
+ assert.deepEqual(reportCorrections(c).map(v=>v.observation),["Strong mask","Small phrase issue"]);
+ first.calibrationUnconfirmedMentions=["Source unconfirmed"];
+ assert.deepEqual(reportCorrections(c),[]);
+ c.subMetricsCall1Failed=true;
+ assert.deepEqual(reportCorrections(c),[]);
+});
+
+test("M4 measured badges require bound validated official authority and do not mark listening fallback, conflicts or unconfirmed proposals",()=>{
+ const f=enableIndependent(retryB2Fixture());completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c,p="subMetricsCall1.dynamicVariety";
+ assert.match(officialMeasurementBadge(c,p)??"",/Measured by Auralis/);
+ for(const change of [
+  d=>{d.measuredScores.identity="UNAVAILABLE";},
+  d=>{d.measuredScores.metrics.dynamicVariety.authority="LISTENING_PRESERVED";},
+  d=>{d.measuredScores.metrics.dynamicVariety.finalContribution=71;},
+  d=>{d.measuredScores.metrics.dynamicVariety.measurementConfidence="UNAVAILABLE";},
+  d=>{d.subMetricsCall1.dynamicVariety.technicalListeningConflict=true;},
+  d=>{d.subMetricsCall1.dynamicVariety.calibrationAssessmentStatus="LIMITED_EVIDENCE";d.calibrationAudit.metrics[p].assessmentStatus="LIMITED_EVIDENCE";},
+  d=>{d.subMetricsCall1Failed=true;},
+  d=>{d.calibrationAudit.technicalReferenceVersion=undefined;}
+ ]){const altered=structuredClone(c);change(altered);assert.equal(officialMeasurementBadge(altered,p),null);}
+ assert.equal(officialMeasurementBadge(c,"subMetricsCall1.paletteCohesion"),null);
+ assert.doesNotMatch(reportPlainText("LIMITED_EVIDENCE MEASURED_CONFIRMED scoringImpact: NONE NOT_APPLICABLE PROVISIONAL"),/LIMITED_EVIDENCE|MEASURED_CONFIRMED|scoringImpact|NOT_APPLICABLE|PROVISIONAL/);
+});
+
+async function renderM4ReportFixture(){
+ const bundle=await bundleForRender({stdin:{contents:'export {default as Summary} from "./src/components/CritiqueSummary.tsx"; export {default as FullReport} from "./src/components/CritiqueDisplay.tsx"; export {AuralisTechnicalReferencePanel as Studio} from "./src/components/EngineeringStudioPage.tsx";',resolveDir:process.cwd()},bundle:true,write:false,platform:"node",format:"cjs",packages:"external",logLevel:"silent",
+  plugins:[{name:"no-live-firebase",setup(build){build.onResolve({filter:/^\.\.\/firebase$/},()=>({path:"no-network",namespace:"m4-test"}));build.onLoad({filter:/.*/,namespace:"m4-test"},()=>({contents:"export const updateTrackFields=()=>{throw Error('No live services in M4 test')}",loader:"js"}));}}]});
+ const mod={exports:{}};
+ new Function("require","module","exports",bundle.outputFiles[0].text)(createRequire(import.meta.url),mod,mod.exports);
+ const f=enableIndependent(retryB2Fixture());completeMeasuredReport(f.c,f.file,f.packet,f.lineage);
+ const c=f.c;
+ c.subMetricsCall1.paletteCohesion.acceptedWeaknesses=[
+  {observation:"Lead phrase is obscured.",location:"Chorus",consequence:"Words lose definition.",confidence:"CLEAR",sourceNames:[],lyricPhrase:"",severity:"RECURRING",recurrence:"REPEATED",impact:"MATERIAL"},
+  {observation:"A transition is abrupt.",location:"Bridge",consequence:"The change interrupts the flow.",confidence:"CLEAR",sourceNames:[],lyricPhrase:"",severity:"NOTICEABLE_LIMITED",recurrence:"ISOLATED",impact:"NOTICEABLE"},
+  {observation:"An entry is uneven.",location:"Verse 2",consequence:"Phrasing is less clear.",confidence:"CLEAR",sourceNames:[],lyricPhrase:"",severity:"MINOR_ISOLATED",recurrence:"ISOLATED",impact:"MINOR"}
+ ];
+ const props={critique:c,trackInfo:{name:"M4 Synthetic report",artist:"Test Artist"},onViewFullAudit:()=>{},onClear:()=>{}};
+ const priorAudio=globalThis.Audio;
+ globalThis.Audio=class {};
+ try{
+  return {summary:renderToStaticMarkup(React.createElement(mod.exports.Summary,props)),full:renderToStaticMarkup(React.createElement(mod.exports.FullReport,props)),studio:renderToStaticMarkup(React.createElement(mod.exports.Studio,props))};
+ }finally{if(priorAudio===undefined)delete globalThis.Audio;else globalThis.Audio=priorAudio;}
+}
+
+test("M4 real report render: concise summary, four headlines, one reading key, closed provenance, separate Studio tier and full detail",async()=>{
+ const {summary,full,studio}=await renderM4ReportFixture();
+ assert.match(summary,/data-report-summary/);
+ assert.equal((summary.match(/<article/g)||[]).length,4);
+ assert.equal((summary.match(/How to read this report<\/h2>/g)||[]).length,1);
+ assert.equal((summary.match(/<li>/g)||[]).length,3);
+ assert.ok(summary.indexOf("Chorus")<summary.indexOf("Bridge"));
+ assert.ok(summary.indexOf("Bridge")<summary.indexOf("Verse 2"));
+ assert.match(summary,/Technical conformance:.*91/);
+ assert.match(summary,/86–93 across 30 held-out professional reference recordings/);
+ assert.doesNotMatch(summary,/Tonal balance vs|Details &amp; provenance|PROVISIONAL|LIMITED_EVIDENCE/);
+ assert.equal((full.match(/How to read this report<\/h2>/g)||[]).length,1);
+ assert.equal((full.match(/data-report-provenance/g)||[]).length,1);
+ assert.doesNotMatch(full,/<details[^>]*open=""[^>]*data-report-provenance|Tonal balance vs\. professional references|PROVISIONAL|LIMITED_EVIDENCE|MEASURED_CONFIRMED/);
+ assert.equal((studio.match(/data-report-provenance/g)||[]).length,1);
+ assert.doesNotMatch(studio,/<details[^>]*open=""/);
+ assert.match(studio,/Official Spectral Match/);
+ assert.match(studio,/Tonal balance vs\. professional references/);
+});
+
+import { readdir, mkdtemp, writeFile, rm, access } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+test("M4 real Chromium report presentation at 390px mobile and 1280px desktop", {timeout:60000},async t=>{
+ let chrome;
+ for(const bin of [process.env.CHROME_BIN,"/usr/bin/google-chrome","/usr/bin/chromium","/usr/bin/chromium-browser"].filter(Boolean)){
+  try{await access(bin);await promisify(execFile)(bin,["--version"],{timeout:5000});chrome=bin;break;}catch{}
+ }
+ if(!chrome){if(process.env.CI)assert.fail("CI requires working Chromium");return t.skip("Working Chromium executable unavailable");}
+ const cssNames=(await readdir("dist/assets")).filter(n=>n.endsWith(".css"));
+ assert.ok(cssNames.length,"Run the production build before responsive checks");
+ const css=(await Promise.all(cssNames.map(name=>readFile(join("dist/assets",name),"utf8")))).join("\n");
+ const pages=await renderM4ReportFixture(),dir=await mkdtemp(join(tmpdir(),"yss-m4-view-"));
+ try{
+  for(const [key,markup] of Object.entries(pages))await writeFile(join(dir,key+".html"),'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+css+'</style><body style="margin:0;background:#0d0e12;color:white">'+markup+'</body>');
+  const frames=Object.keys(pages).flatMap(k=>[390,1280].map(w=>'<iframe title="'+k+'-'+w+'" src="'+k+'.html" width="'+w+'" height="844" style="border:0"></iframe>')).join("");
+  await writeFile(join(dir,"index.html"),'<!doctype html><body>'+frames+'<pre id="result">NOT READY</pre><script>window.addEventListener("load",()=>{const results=Array.from(document.querySelectorAll("iframe"),f=>{const d=f.contentDocument,win=f.contentWindow,root=d.querySelector("[data-report-summary]"),fixes=d.querySelector("[aria-label=\\\"What to address first\\\"]"),details=d.querySelector("[data-report-provenance]");return {name:f.title,width:win.innerWidth,overflow:d.documentElement.scrollWidth>win.innerWidth,summaryBottom:root?Math.round(root.getBoundingClientRect().bottom):null,fixBottom:fixes?Math.round(fixes.getBoundingClientRect().bottom):null,detailsClosed:details?!details.open:null,text:root?root.innerText:d.body.innerText}});document.getElementById("result").textContent=JSON.stringify(results);});</script></body>');
+  const {stdout}=await promisify(execFile)(chrome,["--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage","--disable-background-networking","--allow-file-access-from-files","--user-data-dir="+join(dir,"chrome"),"--virtual-time-budget=5000","--dump-dom","file://"+join(dir,"index.html")],{timeout:40000,maxBuffer:8*1024*1024});
+  const raw=stdout.match(/<pre id="result">([^<]+)<\/pre>/)?.[1];
+  assert.ok(raw&&raw!=="NOT READY","Browser layout checks ran");
+  const results=JSON.parse(raw.replaceAll("&amp;","&").replaceAll("&lt;","<").replaceAll("&gt;",">"));
+  for(const r of results){
+   assert.equal(r.width,Number(r.name.split("-").pop()),r.name);
+   if(r.name.startsWith("summary")||r.name.startsWith("studio"))assert.equal(r.overflow,false,r.name+" no horizontal overflow");
+   if(r.detailsClosed!==null)assert.equal(r.detailsClosed,true,r.name);
+   if(r.name==="summary-390")assert.ok(r.fixBottom<=844,"Top three concise fixes fit on phone screen: "+r.fixBottom);
+  }
+  const normalize=v=>v.replace(/\s+/g," ").trim();
+  for(const name of ["summary","studio"])assert.equal(normalize(results.find(r=>r.name===name+"-390").text),normalize(results.find(r=>r.name===name+"-1280").text),name+" same visible text");
+  for(const r of results.filter(r=>r.name.startsWith("full")))for(const label of ["How to read this report","Streaming Readiness","Sonic Soundprint","Structural Engagement","Compositional Depth"])assert.ok(normalize(r.text).toLowerCase().includes(label.toLowerCase()),r.name+" "+label);
+ }finally{await rm(dir,{recursive:true,force:true});}
 });

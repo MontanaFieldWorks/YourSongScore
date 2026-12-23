@@ -9,7 +9,7 @@ import { GoogleGenAI as A2PilotGoogleGenAI } from "@google/genai-a2-pilot";
 import dotenv from "dotenv";
 import { GENRE_MAP } from "./src/data/musicData";
 import { parseAuralisNarrativePacket, formatAuralisNarrativeContext, selectAuralisHybridInputs, computeMixBalanceScore, markMudPreventionDiagnosticOnly, MUD_DIAGNOSTIC_SCORING_VERSION } from "./src/lib/mudPreventionDiagnostic";
-import { isMeasuredScoringPolicy, usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure, isTechnicalAuthorityEnabled, MAIN_FINDINGS_PROMPT, TECHNICAL_MAIN_COMPLETENESS_PROMPT, TECHNICAL_DETAIL_EVIDENCE_PROMPT, TECHNICAL_CALL3_EVIDENCE_PROMPT, captureTechnicalMainFindings, usesTechnicalAuthority } from "./src/lib/scoringCalibration";
+import { isMeasuredScoringPolicy, usesEvidenceCalibration, inactiveV2Ceiling, validatedTitleForAssessment, refreshCalibrationParents, initializeCalibrationAudit, captureCalibrationCall, captureCalibrationStage, recordCalibrationCap, NORMAL_CALIBRATION_PROMPT, NORMAL_METRIC_DEFINITIONS, applyCalibrationReconciledEvidence, calibrationSourceContext, summarizeCalibrationParents, addCompactCalibrationEvidenceSchema, compactCalibrationEvidencePrompt, decodeCompactCalibrationResponse, recordCalibrationCallFailure, isTechnicalAuthorityEnabled, isIndependentTechnicalReferenceEnabled, MAIN_FINDINGS_PROMPT, TECHNICAL_MAIN_COMPLETENESS_PROMPT, TECHNICAL_DETAIL_EVIDENCE_PROMPT, TECHNICAL_CALL3_EVIDENCE_PROMPT, captureTechnicalMainFindings, usesTechnicalAuthority } from "./src/lib/scoringCalibration";
 import { captureA2ServerProductionInputs, captureA2ServerMixInputs, captureA2ServerSpectralScore } from "./src/lib/a2ScoringProvenance";
 import { withholdA2RawEvidence, getRestrictedA2RawEvidence } from "./src/lib/a2InternalEvidence";
 import { describeLowEndGateFactors, captureA2OriginalAssertionSnapshot } from "./src/lib/sourceVerificationDiagnostics";
@@ -24,6 +24,7 @@ dotenv.config();
 // Default OFF. Only the server selects the new policy for fresh normal analyses.
 const measuredScoringEnabled=()=>isMeasuredScoringEnabled(process.env);
 const technicalAuthorityEnabled=()=>isTechnicalAuthorityEnabled(process.env)&&!isA2PilotRequest();
+const independentTechnicalReferenceEnabled=()=>isIndependentTechnicalReferenceEnabled(process.env)&&!isA2PilotRequest();
 
 const app = express();
 const PORT = 3000;
@@ -2307,6 +2308,7 @@ app.get("/api/config-status", (req, res) => {
   res.json({
     geminiLive: !!ai,
     technicalAuthorityV2: technicalAuthorityEnabled(),
+    independentTechnicalReference: independentTechnicalReferenceEnabled(),
     spotifyConfigured: !!(process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET),
   });
 });
@@ -2532,7 +2534,7 @@ app.post("/api/critique-file", upload.single("audio"), beginA2Pilot, async (req,
       SYSTEM_PROMPT,
       threeX
     );
-    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled(),technicalAuthorityEnabled());
+    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled(),technicalAuthorityEnabled(),independentTechnicalReferenceEnabled());
     if(!isA2PilotRequest())captureTechnicalMainFindings(parsedCritique);
     parsedCritique.productionFinishEvidence = productionFinishEvidence;
     parsedCritique.productionScoringVersion = MUD_DIAGNOSTIC_SCORING_VERSION;
@@ -2855,7 +2857,7 @@ app.post("/api/critique-url", async (req, res) => {
       SYSTEM_PROMPT,
       !!threeX
     );
-    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled(),technicalAuthorityEnabled());
+    if (!isA2PilotRequest()) initializeCalibrationAudit(parsedCritique,measuredScoringEnabled(),technicalAuthorityEnabled(),independentTechnicalReferenceEnabled());
     if(!isA2PilotRequest())captureTechnicalMainFindings(parsedCritique);
     parsedCritique.productionFinishEvidence = productionFinishEvidence;
     parsedCritique.productionScoringVersion = MUD_DIAGNOSTIC_SCORING_VERSION;
@@ -3077,7 +3079,7 @@ app.post("/api/critique-spotify", async (req, res) => {
     // Validate the genre/subgenre pair BEFORE any sub-metric analysis runs. All of
     // Calls 1-3 are genre-aware, so validating only at the end meant the entire detailed
     // analysis could be computed against an invalid pair and merely relabelled afterwards.
-    if (!isA2PilotRequest()) initializeCalibrationAudit(critique,measuredScoringEnabled(),technicalAuthorityEnabled());
+    if (!isA2PilotRequest()) initializeCalibrationAudit(critique,measuredScoringEnabled(),technicalAuthorityEnabled(),independentTechnicalReferenceEnabled());
     if(!isA2PilotRequest())captureTechnicalMainFindings(critique);
     validateGenrePair(critique);
       console.log("[Call 1] Starting Sub-Metrics Call 1 (Spotify route)...");
