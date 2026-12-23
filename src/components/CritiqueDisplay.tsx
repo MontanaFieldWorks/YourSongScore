@@ -4367,7 +4367,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                           )}
                           {diagnosticMud
                             ? getMudPreventionPublicCommentary(critique)
-                            : realSub ? independentTechnical&&realSub.reportPath&&(measuredPath||realNode?.technicalFact)?reportMeasuredListening(critique,realSub.reportPath):independentTechnical?reportPlainText(realSub.commentary):realSub.commentary : usesEvidenceCalibration(critique)?"Detailed assessment unavailable.":getSubScoreExplanationText(param.name, subScore)}
+                            : independentTechnical&&realSub ? (realSub.reportPath&&(measuredPath||realNode?.technicalFact)?reportMeasuredListening(critique,realSub.reportPath):reportPlainText(realSub.commentary)) : realSub ? realSub.commentary : usesEvidenceCalibration(critique)?"Detailed assessment unavailable.":getSubScoreExplanationText(param.name, subScore)}
                           {!independentTechnical&&isMeasuredScoringPolicy(critique)&&critique.measuredScores?.encodingDisclosure&&realSub?.measurementAuthority&&(
                             <p className="mt-2 text-[11px] text-slate-400">{describeEncodingDisclosure(critique.measuredScores.encodingDisclosure)}</p>
                           )}
@@ -5998,7 +5998,8 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
 
         {/* Combined Interactive Category Selectors & Main Scoreboard Grid */}
       <div className="flex flex-col gap-4 mt-4 mb-[-9px]" id="kpi-category-selectors">
-        {independentTechnical?<ReportDetailsProvenance critique={critique}/>:describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-1">{describeTechnicalReferenceSelection(critique)}</p>}
+        {independentTechnical&&<ReportDetailsProvenance critique={critique}/>}
+        {!independentTechnical&&<>{describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-1">{describeTechnicalReferenceSelection(critique)}</p>}</>}
 
         {/* MOBILE HORIZONTAL TABS */}
         {independentTechnical?<nav aria-label="Report categories" className="grid md:hidden grid-cols-2 gap-2">
