@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from "react";
+import { AuralisTechnicalReferencePanel } from "./EngineeringStudioPage";
 import { motion, AnimatePresence } from "motion/react";
 import { CritiqueData, TrackInfo, LiveAudioMetrics } from "../types";
 import { isValidSonicLensSavedMasterEq } from "../lib/liveAudioAnalyzer";
 import { getSubgenreProfile, getVectorTargets, getCritiqueAndFix } from "../data/musicData";
 import { updateTrackFields } from "../firebase";
 import ExcelJS from "exceljs";
-import { describeEncodingDisclosure, describeTechnicalReferenceSelection, technicalSpectralObservationRows } from "../lib/measuredScoring";
-import { isMeasuredScoringPolicy, getMeasuredCompositeShares, getMeasuredParentChanges, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning, getCalibrationMetricPresentation, scorePresentation, scorePresentationText, scorePresentationValue, technicalMainNarrativeRows, describeEvidenceCommercialImpact, usesTechnicalAuthority, usesTechnicalAuthorityV2, type ScorePresentation, getConfirmedMoodTags } from "../lib/scoringCalibration";
+import { describeEncodingDisclosure, describeTechnicalReferenceSelection, technicalSpectralObservationRows, technicalReferenceReportRows, appendTechnicalReferenceProvenance } from "../lib/measuredScoring";
+import { isMeasuredScoringPolicy, getMeasuredCompositeShares, getMeasuredParentChanges, getCalibrationReportScore, weightedAvailableReportScore, getCalibrationScoreViews, usesEvidenceCalibration, isListeningCalibrationV1, getCalibrationAuditRows, getCalibrationDistribution, getProvisionalCalibrationDistribution, getCalibrationAssessmentCounts, getCalibrationCompositeStatuses, calibrationParentNote, titleSearchabilityDisplay, calibrationFallbackWarning, getCalibrationMetricPresentation, scorePresentation, scorePresentationText, scorePresentationValue, technicalMainNarrativeRows, describeEvidenceCommercialImpact, usesTechnicalAuthority, usesTechnicalAuthorityV2, usesIndependentTechnicalReference, type ScorePresentation, getConfirmedMoodTags } from "../lib/scoringCalibration";
 import { getSourceVerificationRows, getStreamingReadinessLineageRows, computeStreamingReadinessTrace, computeTechnicalCategoryPresentations, technicalScorecardInputs, computeTechnicalStreamingView, computeEchoNestScorecard, estimateInstrumentalness } from "../lib/sourceVerificationDiagnostics";
 import { analyzeClimaxPeakCompetition, formatClimaxPeakDiagnostic } from "../lib/climaxPeakDiagnostics";
 import { getClimaxTrajectoryEvidenceRows } from "../lib/climaxEvidenceExport";
@@ -788,6 +789,8 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
   const overallProductionVal = usesEvidenceCalibration(critique)?getCalibrationReportScore(critique,"scores.overallProduction"):critique?.scores?.overallProduction ?? 75;
   const commercialReadinessVal = usesEvidenceCalibration(critique)?getCalibrationReportScore(critique,"scores.commercialReadiness"):critique?.scores?.commercialReadiness ?? 75;
   
+  const independentTechnical = usesIndependentTechnicalReference(critique);
+  const technicalReferenceRows = technicalReferenceReportRows(critique);
   const realCategoryScores = computeCategoryScores(critique);
   const categoryPresentations=computeCategoryPresentations(critique,realCategoryScores);
   const reportScorecard=computeReportEchoNestScorecard(critique,realCategoryScores);
@@ -1486,7 +1489,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     {
       id: "production",
       name: "Production Index",
-      subtitle: "Creative Sonic Architecture",
+      subtitle: independentTechnical?"Creative production design — listening assessment":"Creative Sonic Architecture",
       score: usesEvidenceCalibration(critique)?getCalibrationReportScore(critique,"scores.overallProduction"):critique?.scores?.overallProduction ?? 75,
       colorClass: "stroke-amber-500",
       bgClass: "from-amber-500/5 to-slate-900 border-white/5",
@@ -1499,7 +1502,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       ],
       callout: "This Metric identifies key genre structures and creative arrangements that influence modern playlist curators.",
       description: "Evaluates whether the creative sonic layout and acoustic landscape fit the aesthetic genre target. The three child metrics judge creative production craft; the parent Production Index may also receive a separately documented technical-finish modifier when objective audio measurements show a severe production defect.",
-      feedback: (critique as any)?.calibrationParentSummaries?.["scores.overallProduction"] ?? critique?.productionFinishEvidence?.summary
+      feedback: independentTechnical?((critique as any)?.calibrationParentSummaries?.["scores.overallProduction"]??"Gemini listening assessment unavailable."):(critique as any)?.calibrationParentSummaries?.["scores.overallProduction"] ?? critique?.productionFinishEvidence?.summary
         ? `Core genre profile: ${critique?.vibe?.genre ?? "N/A"}. Subgenre: ${critique?.vibe?.subgenre ?? "N/A"}. Aesthetic blueprint style: ${critique?.vibe?.aesthetic ?? "N/A"}. Production finish cross-check: ${critique.productionFinishEvidence.summary}`
         : `Core genre profile: ${critique?.vibe?.genre ?? "N/A"}. Subgenre: ${critique?.vibe?.subgenre ?? "N/A"}. Aesthetic blueprint style: ${critique?.vibe?.aesthetic ?? "N/A"}.`
     },
@@ -1525,7 +1528,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     {
       id: "mix",
       name: "Mix Balance Quality",
-      subtitle: "Stereo Soundstage Balance",
+      subtitle: independentTechnical?"Listening-based mix quality — measured context separate":"Stereo Soundstage Balance",
       score: usesEvidenceCalibration(critique)?getCalibrationReportScore(critique,"mixQuality.score"):critique?.mixQuality?.score ?? 75,
       colorClass: "stroke-blue-500",
       bgClass: "from-blue-500/5 to-slate-900 border-white/5",
@@ -1692,6 +1695,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     wsCalibration.columns = [ ["Metric","path",55],["Call","call",10],["Original tier","originalTier",24],["Main-pass provisional score","mainPassProvisionalScore",24],["Mapped score","mappedScore",16],["Pre-cap score","preCapScore",16],["Final score","finalScore",16],["Applicable","applicable",14],["Adjustments / reason","changes",72],["Original commentary","originalCommentary",90],["Final commentary","finalCommentary",90],["Accepted strengths (model evidence)","acceptedStrengths",90],["Accepted weaknesses (model evidence)","acceptedWeaknesses",90],["Assessment status","assessmentStatus",25],["Original provisional estimate","proposedScore",22],["Contribution to aggregate","contribution",22],["Evidence disposition funnel","evidenceFunnel",90] ].map(([header,key,width])=>({header:String(header),key:String(key),width:Number(width)}));
     wsCalibration.getRow(1).font={bold:true};
     const calibrationRows=getCalibrationAuditRows(critique);
+    appendTechnicalReferenceProvenance(critique,wsCalibration);
     if(isListeningCalibrationV1(critique))wsCalibration.addRow({path:"Calibration policy",changes:"listening-calibration-v1; provisional estimates contribute their original numeric value, without automatic upward inflation."});
     for(const [key,value] of Object.entries(critique.calibrationAudit?.hypotheticalCaps ?? {})) wsCalibration.addRow({path:"Inactive policy: "+key,changes:value===null?"No hypothetical ceiling":String(value)});
     for(const item of calibrationRows)wsCalibration.addRow(item).alignment={wrapText:true,vertical:"top"};
@@ -1982,7 +1986,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     const summaryScores = computeCategoryScores(critique);
     const summaryViews=computeCategoryPresentations(critique,summaryScores);
     const summaryRows = [
-      ["STREAMING READINESS", scorePresentationText(summaryViews.streamingReadiness), "SONIC SOUNDPRINT", scorePresentationText(summaryViews.sonicSoundprint)],
+      ["STREAMING READINESS", scorePresentationText(summaryViews.streamingReadiness), independentTechnical?"SONIC SOUNDPRINT (MIXED)":"SONIC SOUNDPRINT", scorePresentationText(summaryViews.sonicSoundprint)],
       ["STRUCTURAL ENGAGEMENT", scorePresentationText(summaryViews.structuralEngagement), "COMPOSITIONAL DEPTH", scorePresentationText(summaryViews.compositionalDepth)],
     ];
 
@@ -2024,6 +2028,23 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     ws.getCell("G9").value = "Compositional Depth is the value-added card and is not part of the overall summary score.";
     ws.getCell("G9").font = { name: "Calibri", size: 9, italic: true, color: { argb: "FF64748B" } };
     ws.getCell("G9").alignment = { vertical: "middle", wrapText: true };
+
+    // Standalone engineering summary, outside the four official category scores.
+    if(technicalReferenceRows.length){
+      const technical=technicalReferenceRows[0];
+      ws.mergeCells("B11:E11");
+      ws.getCell("B11").value=technical.label;
+      ws.getCell("F11").value=technical.value;
+      ws.getCell("G11").value=technical.detail;
+      for(const address of ["B11","F11","G11"]){
+        const cell=ws.getCell(address);
+        cell.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFD1FAE5"}};
+        cell.font={name:"Calibri",size:10,bold:address!=="G11",color:{argb:"FF064E3B"}};
+        cell.alignment={wrapText:true,vertical:"middle"};
+        cell.border=fullBorder;
+      }
+      ws.getRow(11).height=Math.max(48,Math.ceil(technical.detail.length/115)*14);
+    }
 
     const headerRow = ws.getRow(13);
     headerRow.height = 36;
@@ -2238,6 +2259,20 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
       const group = groupMap[m.id];
       if (group.category !== lastCategory) {
         colors = addCategoryRow(group.category);
+        if(group.category==="SONIC SOUNDPRINT"&&technicalReferenceRows.length){
+          for(const row of technicalReferenceRows){
+            addAggRow(colors,row.label, row.value,row.detail,true);
+            ws.mergeCells(currentRow-1,3,currentRow-1,5);
+            const written=ws.getRow(currentRow-1);
+            written.getCell(3).alignment={wrapText:true,vertical:"top"};
+            written.getCell(7).alignment={wrapText:true,vertical:"top"};
+            written.height=Math.min(409,Math.max(36,Math.ceil(row.detail.length/110)*13));
+          }
+          addAggRow(colors,"Existing Sonic Soundprint — mixed/listening scores",null,"Independent technical conformance above is not part of these scores.",true);
+          ws.mergeCells(currentRow-1,3,currentRow-1,5);
+          ws.getRow(currentRow-1).getCell(3).alignment={wrapText:true,vertical:"top"};
+          ws.getRow(currentRow-1).height=36;
+        }
         lastCategory = group.category;
         lastAgg = "";
       }
@@ -2369,6 +2404,19 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
     };
 
     let engRow = 5;
+    if(technicalReferenceRows.length){
+      engSectionHeader(engRow++,"INDEPENDENT AURALIS TECHNICAL REFERENCE CONFORMANCE");
+      for(const row of technicalReferenceRows){
+        wsEngineering.getCell(engRow,2).value=row.label;
+        wsEngineering.getCell(engRow,3).value=row.value;
+        wsEngineering.mergeCells(engRow,4,engRow,5);
+        wsEngineering.getCell(engRow,4).value=row.detail;
+        wsEngineering.getRow(engRow).alignment={wrapText:true,vertical:"top"};
+        wsEngineering.getRow(engRow).height=Math.min(409,Math.max(36,Math.ceil(row.detail.length/34)*14));
+        engRow++;
+      }
+      engRow++;
+    }
     engSectionHeader(engRow, "SIGNAL & LEVELS");
     engRow += 1;
 
@@ -5941,6 +5989,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
         {/* Combined Interactive Category Selectors & Main Scoreboard Grid */}
       <div className="flex flex-col gap-4 mt-4 mb-[-9px]" id="kpi-category-selectors">
         {describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-1">{describeTechnicalReferenceSelection(critique)}</p>}
+        {expandedCategory!=="sonic"&&<AuralisTechnicalReferencePanel critique={critique} compact/>}
 
         {/* MOBILE HORIZONTAL TABS */}
         <div className="md:hidden flex flex-row gap-2 overflow-x-auto pb-2 mb-2 w-full no-scrollbar" id="critique-mobile-tabs">
@@ -6371,7 +6420,7 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
                   <div className="relative z-10 p-7 flex flex-col gap-3">
                     <span className="text-[12px] font-mono font-bold text-[#46F4CD] uppercase tracking-[0.2em]">Category</span>
                     <h2 className="text-[32px] font-black text-white uppercase leading-none tracking-tight" style={{ fontFamily: "Inter, sans-serif" }}>Sonic Soundprint</h2>
-                    <p className="text-[12px] text-slate-400 leading-relaxed max-w-lg mt-1">Engineering studio and production quality — whether your mix sounds finished and competitive.</p>
+                    <p className="text-[12px] text-slate-400 leading-relaxed max-w-lg mt-1">{independentTechnical?"Mixed listening and measured quality contributions. Independent Auralis reference conformance is reported separately.":"Engineering studio and production quality — whether your mix sounds finished and competitive."}</p>
                     <div className="flex gap-2 mt-2 flex-wrap">
                       {["Engineering Studio", "Production Quality"].map(tag => (
                         <span key={tag} className="text-[11px] font-mono text-[#46F4CD]/70 border border-[#46F4CD]/25 px-2.5 py-1 rounded-full">{tag}</span>
@@ -7189,11 +7238,13 @@ export default function CritiqueDisplay({ critique, trackInfo, onClear, localFil
             <span className="text-[11px] font-mono font-bold text-[#46F4CD] uppercase tracking-[0.2em]">Category</span>
             <span className="text-[16px] font-black text-white uppercase leading-none tracking-tight" style={{ fontFamily: "Inter, sans-serif" }}>Sonic Soundprint</span>
           </div>
-          <span className="relative z-10 text-[11px] font-mono text-slate-500 ml-auto">Technical mix architecture & engineering diagnostics</span>
+          <span className="relative z-10 text-[11px] font-mono text-slate-500 ml-auto">{independentTechnical?"Existing mixed/listening quality score":"Technical mix architecture & engineering diagnostics"}</span>
           <span className="relative z-10 text-[40px] font-black text-white leading-none ml-[24px]" style={{ fontFamily: "Inter, sans-serif" }}>
             <ScoreViewText view={categoryPresentations.sonicSoundprint}/>
           </span>
         </div>
+
+        <AuralisTechnicalReferencePanel critique={critique}/>
 
         {/* The engineering studio invite banner moved here with blue border */}
         <div 

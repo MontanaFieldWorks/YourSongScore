@@ -1,4 +1,4 @@
-import { technicalSpectralObservationRows } from "../lib/measuredScoring";
+import { technicalSpectralObservationRows, technicalReferenceReportRows } from "../lib/measuredScoring";
 import React, { useState, useEffect, useRef } from "react";
 import FFT from "fft.js";
 import { selectAuralisHybridInputs } from "../lib/mudPreventionDiagnostic";
@@ -9,6 +9,40 @@ import {
   Radio, Waves, Settings, ShieldAlert, Info, BarChart2, Disc, Wand2,
   AudioLines, Gauge, Speaker, Tags, Antenna, LayoutDashboard, DraftingCompass, Lightbulb
 } from "lucide-react";
+
+// The same saved assessment rows drive summary, full report, studio and Excel.
+export function AuralisTechnicalReferencePanel({critique,compact=false}:{critique:any;compact?:boolean}) {
+ const rows=technicalReferenceReportRows(critique);
+ if(!rows.length)return null;
+ const summary=rows[0],metrics=rows.filter(r=>r.kind==="component"),
+  facts=rows.filter(r=>r.kind==="fact"),listening=rows.filter(r=>r.kind==="listening");
+ const prominent=facts.filter(r=>r.label==="Localized tonal observations"||r.label==="Spectral distribution"||r.label==="Low-band stereo compatibility"||r.value==="Unavailable");
+ return <section className="rounded-2xl border border-teal-400/30 bg-[#101c21] p-4 md:p-5 space-y-3 text-left" aria-label={summary.label}>
+  <div className="flex flex-wrap items-baseline justify-between gap-2">
+   <h3 className="font-semibold uppercase tracking-wide text-teal-200">{summary.label}</h3>
+   <span className="font-bold text-2xl text-white tabular-nums">{summary.value}{typeof summary.value==="number"?"/100":""}</span>
+  </div>
+  <p className="text-xs text-slate-300">{summary.detail}</p>
+  <div className="grid gap-2 sm:grid-cols-3">{metrics.map(row=><div key={row.label} className="rounded-xl bg-black/20 p-3">
+   <div className="text-xs text-slate-300">{row.label}</div>
+   <div className="text-xl font-semibold text-teal-100 tabular-nums">{row.value}</div>
+   {!compact&&<p className="text-xs text-slate-400 mt-1">{row.detail}</p>}
+  </div>)}</div>
+  <div className="space-y-2">
+   <h4 className="font-semibold text-sm text-teal-200">Auralis engineering observations — no additional score adjustment</h4>
+   {prominent.map((row,i)=><p key={i} className="text-xs text-slate-300"><strong>{row.label}:</strong> {row.detail}</p>)}
+   <details className="text-xs text-slate-300 space-y-1"><summary className="cursor-pointer">Measurement details and diagnostic reference comparisons</summary>
+    {compact&&metrics.map(row=><p key={row.label}><strong>{row.label}:</strong> {row.detail}</p>)}
+    {facts.filter(row=>!prominent.includes(row)).map((row,i)=><p key={i}><strong>{row.label}:</strong> {row.detail}</p>)}
+   </details>
+  </div>
+  {listening.length>0&&<details className="text-xs text-amber-200 space-y-1" open={!compact}>
+   <summary className="cursor-pointer font-semibold">Separate Gemini listening context — not measured facts</summary>
+   {listening.map((row,i)=><p key={i}><strong>{row.label}:</strong> {row.detail}</p>)}
+  </details>}
+  <p className="text-xs text-slate-400">Existing Sonic Soundprint, production, performance and musical scores retain their original mixed/listening authority and weights.</p>
+ </section>;
+}
 
 // Helper to map genre icons
 const getGenreIcon = (genre: string, className = "w-4 h-4") => {
@@ -553,6 +587,8 @@ const generateHarmonicNodes = () => {
           <span>Back to Analysis Report</span>
         </button>
       </div>
+
+      <AuralisTechnicalReferencePanel critique={critique}/>
 
       {/* 2. Audio Reference Desk Panel */}
       <div className="bg-[#111317] border border-white/5 rounded-3xl p-5 flex flex-col md:flex-row items-center justify-between gap-4 shadow-lg">

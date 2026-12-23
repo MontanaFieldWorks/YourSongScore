@@ -4,8 +4,9 @@ import {
   Sparkles, Lightbulb, ArrowRight, X, TrendingUp, CheckCircle2, Activity, Flame, Rabbit, XCircle, Info, Music
 } from "lucide-react";
 import { getGenreLoudnessBucket, getEchoNestTier, computeReportEchoNestScorecard, computeCategoryScores, computeCategoryPresentations } from "./CritiqueDisplay";
-import { scorePresentationValue } from "../lib/scoringCalibration";
+import { scorePresentationValue, usesIndependentTechnicalReference } from "../lib/scoringCalibration";
 import { CritiqueData, TrackInfo } from "../types";
+import { AuralisTechnicalReferencePanel } from "./EngineeringStudioPage";
 import { describeTechnicalReferenceSelection } from "../lib/measuredScoring";
 import { selectAuralisHybridInputs } from "../lib/mudPreventionDiagnostic";
 
@@ -120,12 +121,12 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
       title: "SONIC SOUNDPRINT",
       score: scorePresentationValue(presentations.sonicSoundprint),
       status: presentations.sonicSoundprint.status,
-      desc: "Engineering studio, production quality, and technical diagnostic blueprint of your mix sounds finished and competitive.",
+      desc: usesIndependentTechnicalReference(critique)?"Existing mixed/listening quality score. Auralis technical reference conformance is separate.":"Engineering studio, production quality, and technical diagnostic blueprint of your mix sounds finished and competitive.",
       glowColor: "rgba(52, 211, 153, 0.6)",
       strokeColor: "#34d399",
       trackColor: "rgba(52, 211, 153, 0.1)",
       textColor: "text-emerald-400",
-      tags: ["Mix Quality", "Production Finish", "Vocal Performance"]
+      tags: usesIndependentTechnicalReference(critique)?["Mix Listening", "Instrumental Performance", "Vocal Performance"]:["Mix Quality", "Production Finish", "Vocal Performance"]
     },
     {
       title: "STRUCTURAL ENGAGEMENT",
@@ -373,6 +374,8 @@ export default function CritiqueSummary({ critique, trackInfo, onViewFullAudit, 
           </div>
           
           {describeTechnicalReferenceSelection(critique)&&<p className="text-xs text-slate-300 px-2">{describeTechnicalReferenceSelection(critique)}</p>}
+
+          <AuralisTechnicalReferencePanel critique={critique} compact/>
 
           {/* MODULE 1: 30s Skip & Playout Simulator */}
           <div className="flex gap-4 items-stretch group/mod">

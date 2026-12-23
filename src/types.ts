@@ -192,6 +192,7 @@ export interface CritiqueData {
   measuredScoringCandidate?: import("./lib/measuredScoring").MeasuredCandidate;
   measuredScores?: import("./lib/measuredScoring").MeasuredScoringReport;
   technicalReferenceSelection?: import("./lib/measuredScoring").TechnicalReferenceSelection;
+  technicalReferenceAssessment?: import("./lib/measuredScoring").TechnicalReferenceAssessment;
   technicalAuthorityFindings?: import("./lib/measuredScoring").TechnicalAuthorityFindings;
   auralisHybridInputVersion?: "hybrid-v1";
   userValence?: number;
